@@ -1,0 +1,53 @@
+<x-layouts.app title="Detail SOAP {{ $soapRecord->soap_code }}" subtitle="Ringkasan data klinis dan ekspor presentasi">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <x-status-badge :status="$soapRecord->status" />
+        <div class="flex flex-wrap items-center gap-2">
+            @if($soapRecord->isEditableByDoctor())
+                <a href="{{ route('doctor.soap.edit', $soapRecord) }}" class="btn-secondary text-xs">Edit SOAP</a>
+            @endif
+            <a href="{{ route('doctor.soap.review', $soapRecord) }}" class="btn-secondary text-xs">Halaman Review AI</a>
+            @if($soapRecord->latestPptExport)
+                <a href="{{ route('files.ppt-exports.preview', $soapRecord->latestPptExport) }}" class="btn-secondary text-xs">
+                    <i data-lucide="eye" class="w-4 h-4"></i> Preview PPTX
+                </a>
+                <a href="{{ route('files.ppt-exports.download', $soapRecord->latestPptExport) }}" class="btn-primary text-xs">
+                    <i data-lucide="download" class="w-4 h-4"></i> Unduh PPTX
+                </a>
+            @endif
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <x-card title="Identitas Pasien">
+            <dl class="space-y-2.5 text-sm">
+                <div><dt class="text-xs text-slate-500">Nama Pasien</dt><dd class="font-semibold">{{ $soapRecord->patient?->full_name }}</dd></div>
+                <div><dt class="text-xs text-slate-500">No. Rekam Medis</dt><dd class="font-mono text-[#2563EB]">{{ $soapRecord->patient?->medical_record_number }}</dd></div>
+                <div><dt class="text-xs text-slate-500">Jenis Kelamin / Umur</dt><dd>{{ $soapRecord->patient?->gender_label }} • {{ $soapRecord->patient?->computed_age ?? '-' }} thn</dd></div>
+                <div><dt class="text-xs text-slate-500">Tanggal Periksa</dt><dd>{{ $soapRecord->exam_date?->translatedFormat('d F Y') }}</dd></div>
+                <div><dt class="text-xs text-slate-500">Ruangan / Unit</dt><dd>{{ $soapRecord->department }}</dd></div>
+            </dl>
+        </x-card>
+
+        <x-card title="Narasi Morning Report" class="lg:col-span-2">
+            <div class="whitespace-pre-line text-sm text-slate-700 leading-relaxed bg-[#F8FAFC] p-4 rounded-[10px] border border-[#E2E8F0]">
+                {{ $soapRecord->approved_narrative ?: ($soapRecord->ai_generated_narrative ?: 'Belum diproses oleh AI.') }}
+            </div>
+        </x-card>
+    </div>
+
+    @if($soapRecord->attachments->isNotEmpty())
+        <x-card title="Lampiran Dokumen & Gambar Klinis">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                @foreach($soapRecord->attachments as $att)
+                    <div class="p-3 rounded-[10px] border border-[#E2E8F0] flex items-center justify-between gap-3 text-xs">
+                        <div class="min-w-0">
+                            <p class="font-semibold truncate">{{ $att->original_name }}</p>
+                            <p class="text-slate-400">{{ $att->attachment_type }} • {{ number_format($att->file_size / 1024, 1) }} KB</p>
+                        </div>
+                        <a href="{{ route('files.attachments.download', $att) }}" class="btn-secondary py-1 px-2.5 text-xs shrink-0">Unduh</a>
+                    </div>
+                @endforeach
+            </div>
+        </x-card>
+    @endif
+</x-layouts.app>

@@ -1,0 +1,156 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Services\AiSoapService;
+use App\Services\AntigravityCliService;
+use Illuminate\Support\Facades\Http;
+use Mockery;
+use Tests\TestCase;
+
+class AiSoapServiceTest extends TestCase
+{
+    public function test_deterministic_fallback_preserves_vital_signs_and_flags_missing_fields(): void
+    {
+        /** @var AiSoapService $service */
+        $service = app(AiSoapService::class);
+
+        $result = $service->generateDeterministicFallback([
+            'exam_date' => '2026-12-02',
+            'department' => 'Penyakit Dalam',
+            'doctor_name' => 'dr. Andi Pratama, Sp.PD',
+            'patient' => [
+                'full_name' => 'Ahmad Fauzi (Fiktif)',
+                'medical_record_number' => 'RM-2026-0001',
+                'gender_label' => 'Laki-laki',
+                'age' => 58,
+            ],
+            'subjective' => [
+                'chief_complaint' => 'Demam 3 hari disertai batuk',
+                'history_of_present_illness' => '',
+            ],
+            'objective' => [
+                'blood_pressure' => '135/85',
+                'heart_rate' => '92',
+                'temperature' => '38.4',
+                'respiratory_rate' => '22',
+                'oxygen_saturation' => '96',
+                'physical_examination' => 'Ronki basah halus basal kanan',
+                'supporting_examination' => '',
+            ],
+            'assessment' => [
+                'diagnosis' => 'Suspek Pneumonia Komunitas',
+            ],
+            'planning' => [
+                'therapy' => 'IVFD NaCl 0.9% 20 tpm',
+            ],
+        ]);
+
+        $this->assertSame('fallback', $result['status']);
+        $this->assertStringContainsString('135/85 mmHg', $result['objective']);
+        $this->assertStringContainsString('38.4 °C', $result['objective']);
+        $this->assertStringContainsString('Suspek Pneumonia Komunitas', $result['assessment']);
+        $this->assertStringContainsString('[Belum terisi / perlu konfirmasi klinis]', $result['subjective']);
+        $this->assertContains('Riwayat Penyakit Sekarang (S)', $result['missing_fields']);
+        $this->assertContains('Pemeriksaan Penunjang (O)', $result['missing_fields']);
+    }
+
+    public function test_openai_integration_parses_structured_json_response(): void
+    {
+        config()->set('ai_soap.ai.provider', 'openai');
+        config()->set('ai_soap.ai.api_key', 'sk-test-1234567890');
+        config()->set('ai_soap.ai.endpoint', 'https://api.openai.com/v1/chat/completions');
+        config()->set('ai_soap.ai.model', 'gpt-4o-mini');
+
+        Http::fake([
+            'api.openai.com/*' => Http::response([
+                'choices' => [[
+                    'message' => [
+                        'content' => json_encode([
+                            'subjective' => 'Keluhan utama: Sesak napas sejak 2 hari.',
+                            'objective' => 'TD 120/80 mmHg, Nadi 88 x/mnt.',
+                            'assessment' => 'Asma bronkial eksaserbasi ringan.',
+                            'planning' => 'Nebulisasi salbutamol.',
+                            'morning_report_narrative' => 'Laporan Morning Report: Pasien datang dengan sesak napas.',
+                            'missing_fields' => [],
+                        ]),
+                    ],
+                ]],
+                'usage' => ['prompt_tokens' => 120, 'completion_tokens' => 80],
+            ], 200),
+        ]);
+
+        /** @var AiSoapService $service */
+        $service = app(AiSoapService::class);
+        $result = $service->generateFromPayload([
+            'department' => 'Paru',
+            'patient' => ['full_name' => 'Pasien Fiktif'],
+            'subjective' => ['chief_complaint' => 'Sesak napas'],
+            'objective' => ['blood_pressure' => '120/80'],
+            'assessment' => ['diagnosis' => 'Asma bronkial'],
+            'planning' => ['therapy' => 'Nebulisasi'],
+        ]);
+
+        $this->assertSame('success', $result['status']);
+        $this->assertSame('openai', $result['provider']);
+        $this->assertSame('Laporan Morning Report: Pasien datang dengan sesak napas.', $result['morning_report_narrative']);
+        $this->assertSame(120, $result['prompt_tokens']);
+    }
+
+    public function test_throws_clear_exception_when_ai_api_returns_error(): void
+    {
+        config()->set('ai_soap.ai.provider', 'openai');
+        config()->set('ai_soap.ai.api_key', 'sk-invalid');
+        config()->set('ai_soap.ai.endpoint', 'https://api.openai.com/v1/chat/completions');
+
+        Http::fake([
+            'api.openai.com/*' => Http::response(['error' => ['message' => 'Invalid API Key']], 401),
+        ]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('LLM API gagal (HTTP 401)');
+
+        /** @var AiSoapService $service */
+        $service = app(AiSoapService::class);
+        $service->generateFromPayload([
+            'subjective' => ['chief_complaint' => 'Demam'],
+        ]);
+    }
+
+    public function test_antigravity_provider_parses_cli_json_response(): void
+    {
+        config()->set('ai_soap.ai.provider', 'antigravity');
+        config()->set('ai_soap.ai.model', 'default');
+
+        $mockCli = Mockery::mock(AntigravityCliService::class);
+        $mockCli->shouldReceive('isAvailable')->once()->andReturn(true);
+        $mockCli->shouldReceive('prompt')->once()->andReturn([
+            'output' => json_encode([
+                'subjective' => 'Keluhan utama: Nyeri kepala.',
+                'objective' => 'TD 130/80 mmHg.',
+                'assessment' => 'Cephalgia.',
+                'planning' => 'Analgetik oral.',
+                'morning_report_narrative' => 'Morning Report Antigravity: Nyeri kepala terstruktur.',
+                'missing_fields' => [],
+            ]),
+            'duration_ms' => 1200,
+            'binary' => 'agy.exe',
+        ]);
+        $this->app->instance(AntigravityCliService::class, $mockCli);
+
+        /** @var AiSoapService $service */
+        $service = app(AiSoapService::class);
+        $result = $service->generateFromPayload([
+            'department' => 'Neurologi',
+            'patient' => ['full_name' => 'Pasien Fiktif'],
+            'subjective' => ['chief_complaint' => 'Nyeri kepala'],
+            'objective' => ['blood_pressure' => '130/80'],
+            'assessment' => ['diagnosis' => 'Cephalgia'],
+            'planning' => ['therapy' => 'Analgetik'],
+        ]);
+
+        $this->assertSame('success', $result['status']);
+        $this->assertSame('antigravity', $result['provider']);
+        $this->assertSame('Morning Report Antigravity: Nyeri kepala terstruktur.', $result['morning_report_narrative']);
+    }
+}

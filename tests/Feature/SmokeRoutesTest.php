@@ -1,0 +1,175 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Patient;
+use App\Models\PptTemplate;
+use App\Models\SoapRecord;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Tests\TestCase;
+
+class SmokeRoutesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    public function test_login_page_and_role_based_admin_and_doctor_routes_with_two_templates(): void
+    {
+        $this->seed();
+
+        $this->get('/login')->assertStatus(200);
+
+        // Login sebagai Admin
+        $this->post('/login', [
+            'email' => 'admin@rs-demo.local',
+            'password' => 'Admin123!',
+        ])->assertRedirect(route('admin.dashboard'));
+
+        // Pastikan halaman Data Dokter sudah dihilangkan (404)
+        $this->get('/admin/doctors')->assertStatus(404);
+
+        foreach ([
+            '/admin/dashboard',
+            '/admin/users',
+            '/admin/patients',
+            '/admin/soap-records',
+            '/admin/ppt-templates',
+            '/admin/ai-settings',
+            '/admin/reports',
+            '/admin/system-settings',
+        ] as $adminRoute) {
+            $this->get($adminRoute)->assertStatus(200);
+        }
+
+        // Pastikan kedua template default tersedia di database & preview contohnya berfungsi (baik mode terisi maupun placeholder)
+        $templates = PptTemplate::query()->orderByDesc('slide_count')->get();
+        $this->assertCount(2, $templates);
+        $this->assertSame([15, 12], $templates->pluck('slide_count')->all());
+
+        foreach ($templates as $tpl) {
+            $this->get(route('files.ppt-templates.preview', $tpl))
+                ->assertStatus(200)
+                ->assertSee('Identitas Pasien')
+                ->assertSee('DM Hiperglikemi');
+
+            $this->get(route('files.ppt-templates.preview', ['pptTemplate' => $tpl, 'raw' => 1]))
+                ->assertStatus(200)
+                ->assertSee('Placeholder Asli');
+        }
+
+        // Dokter tidak boleh mengakses admin dashboard
+        $this->post('/logout')->assertRedirect(route('login'));
+        $this->post('/login', [
+            'email' => 'dr.andi@rs-demo.local',
+            'password' => 'Dokter123!',
+        ])->assertRedirect(route('doctor.dashboard'));
+
+        $this->get('/admin/dashboard')->assertStatus(403);
+
+        foreach ([
+            '/dokter/dashboard',
+            '/dokter/soap',
+            '/dokter/soap/create',
+            '/dokter/profile',
+        ] as $doctorRoute) {
+            $this->get($doctorRoute)->assertStatus(200);
+        }
+
+        // Halaman template terpisah dokter & daftar placeholder otomatis sudah dihapus
+        $this->get('/dokter/ppt-templates')->assertStatus(404);
+
+        // Langkah 1 di Buat SOAP menampilkan pilihan Template 1 & Template 2 (tanpa Daftar Placeholder Otomatis)
+        $this->get('/dokter/soap/create')
+            ->assertStatus(200)
+            ->assertSee('Pilihan Template Morning Report Tersedia')
+            ->assertSee('Template 1')
+            ->assertSee('Template 2')
+            ->assertDontSee('Daftar Placeholder Otomatis')
+            ->assertDontSee('Input Manual SOAP');
+
+        // Langkah 2 di Buat SOAP membuka form input setelah memilih Template 2 (12 Slide)
+        $template2 = $templates->firstWhere('slide_count', 12);
+        $this->get('/dokter/soap/create?template_id=' . $template2->id)
+            ->assertStatus(200)
+            ->assertSee('Input Manual SOAP')
+            ->assertDontSee('Daftar Placeholder Otomatis');
+
+        // Tab OCR di Buat SOAP mengarah ke endpoint otomatis upload-generate dan menyembunyikan form manual ketika tab OCR aktif
+        $this->get('/dokter/soap/create?template_id=' . $template2->id . '&method=ocr')
+            ->assertStatus(200)
+            ->assertSee(route('doctor.soap.upload-generate'));
+
+        // Upload formulir SOAP langsung mengekstrak, menyimpan, men-generate narasi AI, dan mengarahkan ke halaman review
+        $fakeForm = UploadedFile::fake()->create('formulir_soap.pdf', 12, 'application/pdf');
+        $uploadResponse = $this->post(route('doctor.soap.upload-generate'), [
+            'soap_document' => $fakeForm,
+            'preferred_ppt_template_id' => $template2->id,
+        ]);
+        $ocrSoap = SoapRecord::query()->latest('id')->firstOrFail();
+        $uploadResponse->assertRedirect(route('doctor.soap.review', $ocrSoap));
+        $this->assertSame(SoapRecord::INPUT_OCR, $ocrSoap->input_method);
+        $this->assertSame($template2->id, $ocrSoap->preferred_ppt_template_id);
+        $this->assertSame(1, $ocrSoap->attachments()->count());
+
+        $patient = Patient::query()->firstOrFail();
+        $this->post(route('doctor.soap.store'), [
+            'patient_mode' => 'existing',
+            'patient_id' => $patient->id,
+            'exam_date' => now()->format('Y-m-d'),
+            'department' => 'IGD dan Safir',
+            'preferred_ppt_template_id' => $template2->id,
+            'input_method' => 'manual',
+            'action' => 'process_ai',
+            'anamnesis_type' => 'Autoanamnesis',
+            'chief_complaint' => 'Lemas seluruh badan.',
+            'general_condition' => 'Lemah',
+            'gcs' => '456',
+            'blood_pressure' => '110/75',
+            'heart_rate' => '98',
+            'temperature' => '37.2',
+            'diagnosis' => 'DM Hiperglikemi',
+            'secondary_diagnoses' => 'ISK',
+            'complication_diagnoses' => 'Tinea corporis',
+            'therapy' => 'IV NaCl 0,9% 500ml',
+        ])->assertRedirect();
+
+        $createdSoap = SoapRecord::query()->latest('id')->firstOrFail();
+        $this->assertSame(SoapRecord::STATUS_WAITING_REVIEW, $createdSoap->status);
+        $this->assertSame($template2->id, $createdSoap->preferred_ppt_template_id);
+
+        $this->get(route('doctor.soap.review', $createdSoap))->assertStatus(200);
+
+        $this->post(route('doctor.soap.review.approve', $createdSoap), [
+            'ai_generated_narrative' => $createdSoap->ai_generated_narrative,
+            'notes' => 'Disetujui dalam uji fitur.',
+        ])->assertRedirect(route('doctor.soap.review', $createdSoap));
+
+        // Generate dengan template 15 slide & 12 slide
+        foreach ($templates as $tpl) {
+            $this->post(route('doctor.soap.generate-ppt', $createdSoap), [
+                'ppt_template_id' => $tpl->id,
+            ])->assertRedirect(route('doctor.soap.review', $createdSoap));
+
+            $createdSoap->refresh();
+            $this->assertSame($tpl->slide_count, $createdSoap->latestPptExport->slide_count);
+
+            $this->get(route('files.ppt-exports.preview', $createdSoap->latestPptExport))
+                ->assertStatus(200)
+                ->assertSee('Identitas Pasien')
+                ->assertSee('Unduh File .pptx');
+
+            $this->get(route('files.ppt-exports.download', $createdSoap->latestPptExport))
+                ->assertStatus(200);
+        }
+
+        // Dokter lain (dr. Rina) harus ditolak (403) melihat maupun mempreview SOAP/PPTX milik dr. Andi
+        $drRina = User::query()->where('email', 'dr.rina@rs-demo.local')->firstOrFail();
+        $this->actingAs($drRina)
+            ->get(route('doctor.soap.review', $createdSoap))
+            ->assertStatus(403);
+        $this->actingAs($drRina)
+            ->get(route('files.ppt-exports.preview', $createdSoap->latestPptExport))
+            ->assertStatus(403);
+    }
+}

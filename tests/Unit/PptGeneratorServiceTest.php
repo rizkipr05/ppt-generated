@@ -1,0 +1,254 @@
+<?php
+
+namespace Tests\Unit;
+
+use App\Services\DefaultPptTemplateBuilder;
+use App\Services\PptGeneratorService;
+use DOMDocument;
+use Tests\TestCase;
+use ZipArchive;
+
+class PptGeneratorServiceTest extends TestCase
+{
+    private string $tempDir;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->tempDir = storage_path('app/private/test_ppt_' . uniqid());
+        mkdir($this->tempDir, 0755, true);
+    }
+
+    protected function tearDown(): void
+    {
+        if (is_dir($this->tempDir)) {
+            $files = glob($this->tempDir . '/*');
+            if (is_array($files)) {
+                foreach ($files as $file) {
+                    @unlink($file);
+                }
+            }
+            @rmdir($this->tempDir);
+        }
+
+        parent::tearDown();
+    }
+
+    public function test_builds_both_12_slide_and_15_slide_morning_report_templates_and_generates_valid_pptx(): void
+    {
+        /** @var DefaultPptTemplateBuilder $builder */
+        $builder = app(DefaultPptTemplateBuilder::class);
+        /** @var PptGeneratorService $generator */
+        $generator = app(PptGeneratorService::class);
+
+        // 1. Template Morning Report 2 (12 Slide)
+        $tpl12 = $this->tempDir . '/template_12.pptx';
+        $meta12 = $builder->buildTemplateStandard12($tpl12, 'RSUD Harapan Medika');
+        $this->assertSame(12, $meta12['slide_count']);
+
+        // 2. Contoh Lengkap Morning Report (15 Slide)
+        $tpl15 = $this->tempDir . '/template_15.pptx';
+        $meta15 = $builder->buildTemplateComplete15($tpl15, 'RSUD Harapan Medika');
+        $this->assertSame(15, $meta15['slide_count']);
+
+        // Sample slot image (EKG) and extra image
+        $ekgImg = $this->tempDir . '/ekg.png';
+        $img = imagecreatetruecolor(300, 180);
+        imagefill($img, 0, 0, imagecolorallocate($img, 240, 248, 255));
+        imagepng($img, $ekgImg);
+        imagedestroy($img);
+
+        $data = [
+            'hospital_name' => 'RSUD Harapan Medika',
+            'report_title' => 'MORNING REPORT',
+            'department' => 'IGD dan Safir',
+            'doctor_name' => 'dr. Andi Pratama, Sp.PD',
+            'exam_date' => '23 November 2026',
+            'exam_date_short' => '23/11/2026',
+            'patient_name' => 'Ny. Contoh Fiktif',
+            'mrn' => 'RM-998877',
+            'gender' => 'Perempuan',
+            'age' => '54 tahun',
+            'patient_address' => 'Jl. Kesehatan No. 10',
+            'patient_occupation' => 'Penjual Nasi',
+            'anamnesis_type' => 'Autoanamnesis',
+            'chief_complaint' => 'Lemas seluruh badan',
+            'hpi' => 'Lemas selama 3 hari disertai sering BAK malam hari.',
+            'pmh' => 'DM (+) tidak kontrol rutin',
+            'family_history' => 'Ibu riwayat jantung',
+            'medications' => 'Pasien lupa',
+            'allergies' => 'Disangkal',
+            'social_history' => 'Merokok (-), alkohol (-)',
+            'general_condition' => 'Lemah',
+            'gcs' => '456',
+            'bp' => '105/79',
+            'hr' => '119',
+            'rr' => '22',
+            'spo2' => '98',
+            'temp' => '37.0',
+            'exam_head_neck' => 'A/I/C/D: -/-/-/+',
+            'exam_thorax' => 'Cor: S1/S2 tunggal | Pulmo: Vesikuler +/+',
+            'exam_abdomen' => 'Distended (-), Bising usus (+)',
+            'exam_extremities' => 'Akral hangat kering merah, CRT <2 detik',
+            'lab_blood_table' => 'GDA >600, Na 120, K 2.7',
+            'lab_blood_summary' => 'Hematokrit 34.3 (L)',
+            'lab_chemistry_summary' => 'GDA >600 (HH)',
+            'lab_blood_impression' => 'Hiperglikemia berat & hipokalemia',
+            'lab_urine_table' => 'Glukosa 4+, Leukosit 3+',
+            'lab_urine_summary' => 'Bakteri 51674.6 (H)',
+            'lab_urine_impression' => 'Mengarah pada ISK',
+            'ekg_image_note' => 'Lampiran EKG',
+            'ekg_findings' => 'HR 99x/menit, irama sinus',
+            'cxr_image_note' => 'Lampiran CXR',
+            'cxr_findings' => 'Normal tak tampak kelainan',
+            'problem_id_subjective_1' => 'KU: Lemas seluruh badan',
+            'problem_id_objective_1' => 'TD 105/79, GDA >600',
+            'temporary_problem_list' => '1. Hiperglikemia berat',
+            'permanent_problem_list' => 'DM Hiperglikemi, ISK',
+            'problem_id_subjective_2' => 'RPD: DM tidak terkontrol',
+            'problem_id_objective_2' => 'Lab Urine: Leukosituria',
+            'temporary_problem_list_2' => '',
+            'permanent_problem_list_2' => '',
+            'dx_primary_name' => 'DM Hiperglikemi',
+            'dx_primary_pdx' => 'GDA serial, BGA',
+            'dx_primary_ptx' => 'IV NaCl 0,9% 500ml',
+            'dx_primary_pmx' => 'TD, Nadi, Status mental',
+            'dx_primary_edu' => 'Kepatuhan obat & nutrisi',
+            'dx_secondary_1_name' => 'ISK',
+            'dx_secondary_1_pdx' => 'Kultur urin',
+            'dx_secondary_1_ptx' => 'IV Levofloxacin 1x750mg',
+            'dx_secondary_1_pmx' => 'Status hidrasi',
+            'dx_secondary_1_edu' => 'Hygiene genitalia',
+            'dx_secondary_2_name' => 'Hipokalemia',
+            'dx_secondary_2_pdx' => 'EKG serial',
+            'dx_secondary_2_ptx' => 'IV RL + KCl 25 mEq',
+            'dx_secondary_2_pmx' => 'TTV & respon kalium',
+            'dx_secondary_2_edu' => 'Kepatuhan pengobatan',
+            'dx_secondary_3_name' => 'Hiponatremia',
+            'dx_secondary_3_pdx' => 'SE serial',
+            'dx_secondary_3_ptx' => 'Kapsul garam 6 gr/hari',
+            'dx_secondary_3_pmx' => 'Kesadaran & neurologis',
+            'dx_secondary_3_edu' => 'Kepatuhan pengobatan',
+            'dx_complication_name' => 'Tinea corporis',
+            'dx_complication_pdx' => 'KOH 10-20%',
+            'dx_complication_ptx' => 'Ketoconazole 2% cream',
+            'dx_complication_pmx' => 'Keluhan pasien',
+            'dx_complication_edu' => 'Menjaga area kulit kering',
+        ];
+
+        $out12 = $this->tempDir . '/out_12.pptx';
+        $res12 = $generator->generateFromData($tpl12, $out12, $data);
+        $this->assertSame(12, $res12['slide_count']);
+        $this->assertValidPptxArchive($out12, 'Ny. Contoh Fiktif', 'DM Hiperglikemi', false);
+
+        $out15 = $this->tempDir . '/out_15.pptx';
+        $res15 = $generator->generateFromData($tpl15, $out15, $data, [
+            ['path' => $ekgImg, 'caption' => 'EKG IGD', 'slot' => 'ekg_image'],
+        ]);
+        $this->assertSame(15, $res15['slide_count']);
+        $this->assertValidPptxArchive($out15, 'Ny. Contoh Fiktif', 'Tinea corporis', true);
+
+        // Verifikasi ekstraksi preview slide-by-slide
+        $preview = $generator->extractPreviewSlides($out15);
+        $this->assertCount(15, $preview['slides']);
+        $this->assertSame('Identitas Pasien', $preview['slides'][0]['label']);
+
+        $slide8Images = array_filter($preview['slides'][7]['elements'], static fn ($e) => $e['type'] === 'image');
+        $this->assertNotEmpty($slide8Images, 'Slide 8 harus menampilkan gambar EKG pada preview.');
+        $firstImg = array_values($slide8Images)[0];
+        $this->assertStringStartsWith('data:image/png;base64,', $firstImg['data_uri']);
+
+        $slide12Tables = array_filter($preview['slides'][11]['elements'], static fn ($e) => $e['type'] === 'table');
+        $this->assertNotEmpty($slide12Tables, 'Slide 12 harus menampilkan tabel Assessment/Planning pada preview.');
+        $tbl = array_values($slide12Tables)[0];
+        $this->assertSame('#D9D9D9', $tbl['rows'][2][0]['bg']);
+        $this->assertSame('DM Hiperglikemi', $tbl['rows'][2][0]['lines'][0]['text']);
+    }
+
+    public function test_preserves_hospital_shell_when_template_has_no_placeholders(): void
+    {
+        /** @var DefaultPptTemplateBuilder $builder */
+        $builder = app(DefaultPptTemplateBuilder::class);
+        /** @var PptGeneratorService $generator */
+        $generator = app(PptGeneratorService::class);
+
+        $rawTemplate = $this->tempDir . '/shell_only_template.pptx';
+        $builder->buildTemplateStandard12($rawTemplate, 'RS Contoh');
+
+        $zip = new ZipArchive();
+        $zip->open($rawTemplate);
+        for ($i = 1; $i <= 12; $i++) {
+            $xml = $zip->getFromName("ppt/slides/slide{$i}.xml");
+            if (is_string($xml)) {
+                $cleaned = preg_replace('/\{\{[a-zA-Z0-9_]+\}\}/', 'Judul Resmi RS', $xml);
+                $zip->addFromString("ppt/slides/slide{$i}.xml", $cleaned);
+            }
+        }
+        $zip->close();
+
+        $inspection = $generator->inspectTemplate($rawTemplate);
+        $this->assertSame([], $inspection['detected_placeholders']);
+
+        $outputPath = $this->tempDir . '/generated_shell_mode.pptx';
+        $result = $generator->generateFromData($rawTemplate, $outputPath, [
+            'hospital_name' => 'RSUD Harapan Medika',
+            'report_title' => 'MORNING REPORT',
+            'department' => 'Kardiologi',
+            'doctor_name' => 'dr. Rina Kusuma, Sp.JP',
+            'exam_date' => '02 Desember 2026',
+            'patient_name' => 'Bambang Sutrisno (Fiktif)',
+            'mrn' => 'RM-2026-0005',
+            'gender' => 'Laki-laki',
+            'age' => '51 tahun',
+            'chief_complaint' => 'Nyeri dada kiri',
+            'dx_primary_name' => 'NSTEMI',
+            'morning_report_narrative' => 'Pasien laki-laki 51 tahun dengan NSTEMI dirawat di ICCU.',
+        ]);
+
+        $this->assertSame('hospital_shell_preserved', $result['mode']);
+        $this->assertGreaterThanOrEqual(8, $result['slide_count']);
+        $this->assertValidPptxArchive($outputPath, 'Bambang Sutrisno (Fiktif)', 'NSTEMI', false);
+    }
+
+    private function assertValidPptxArchive(string $pptxPath, string $expectedPatient, string $expectedDx, bool $expectImage): void
+    {
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($pptxPath) === true);
+
+        $foundPatient = false;
+        $foundDx = false;
+        $hasImage = false;
+
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = $zip->getNameIndex($i);
+            if (! is_string($name)) {
+                continue;
+            }
+            if (str_starts_with($name, 'ppt/media/soap_attachment_')) {
+                $hasImage = true;
+            }
+            if (str_ends_with($name, '.xml') || str_ends_with($name, '.rels')) {
+                $xml = (string) $zip->getFromIndex($i);
+                $dom = new DOMDocument();
+                $this->assertTrue(@$dom->loadXML($xml), "XML tidak valid pada {$name}");
+                if (str_starts_with($name, 'ppt/slides/slide')) {
+                    $this->assertDoesNotMatchRegularExpression('/\{\{[a-zA-Z0-9_]+\}\}/', $xml, "Placeholder tertinggal pada {$name}");
+                    if (str_contains($xml, $expectedPatient)) {
+                        $foundPatient = true;
+                    }
+                    if (str_contains($xml, $expectedDx)) {
+                        $foundDx = true;
+                    }
+                }
+            }
+        }
+
+        $zip->close();
+
+        $this->assertTrue($foundPatient, 'Data pasien harus tertulis pada slide PPTX.');
+        $this->assertTrue($foundDx, 'Diagnosis harus tertulis pada slide/tabel PPTX.');
+        if ($expectImage) {
+            $this->assertTrue($hasImage, 'Gambar klinis slot harus disematkan ke ppt/media/.');
+        }
+    }
+}
