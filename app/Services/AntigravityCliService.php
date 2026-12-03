@@ -14,9 +14,15 @@ class AntigravityCliService
             return $configured;
         }
 
+        $home = $this->resolveUnixHomeDirectory();
+
         $candidates = array_filter([
-            getenv('LOCALAPPDATA') ? getenv('LOCALAPPDATA') . DIRECTORY_SEPARATOR . 'agy' . DIRECTORY_SEPARATOR . 'bin' . DIRECTORY_SEPARATOR . 'agy.exe' : null,
-            getenv('USERPROFILE') ? getenv('USERPROFILE') . DIRECTORY_SEPARATOR . 'AppData' . DIRECTORY_SEPARATOR . 'Local' . DIRECTORY_SEPARATOR . 'agy' . DIRECTORY_SEPARATOR . 'bin' . DIRECTORY_SEPARATOR . 'agy.exe' : null,
+            $home !== '' ? $home.DIRECTORY_SEPARATOR.'.local'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'agy' : null,
+            $home !== '' ? $home.DIRECTORY_SEPARATOR.'.agy'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'agy' : null,
+            '/usr/local/bin/agy',
+            '/usr/bin/agy',
+            getenv('LOCALAPPDATA') ? getenv('LOCALAPPDATA').DIRECTORY_SEPARATOR.'agy'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'agy.exe' : null,
+            getenv('USERPROFILE') ? getenv('USERPROFILE').DIRECTORY_SEPARATOR.'AppData'.DIRECTORY_SEPARATOR.'Local'.DIRECTORY_SEPARATOR.'agy'.DIRECTORY_SEPARATOR.'bin'.DIRECTORY_SEPARATOR.'agy.exe' : null,
             'C:\\Users\\User\\AppData\\Local\\agy\\bin\\agy.exe',
         ]);
 
@@ -60,7 +66,7 @@ class AntigravityCliService
 
         $trimmedModel = trim((string) $model);
         if ($trimmedModel !== '' && ! in_array(strtolower($trimmedModel), ['default', 'gpt-4o-mini'], true)) {
-            $args[] = '--model=' . $trimmedModel;
+            $args[] = '--model='.$trimmedModel;
         }
 
         if ($addReadDir !== null && $addReadDir !== '' && is_dir($addReadDir)) {
@@ -68,7 +74,7 @@ class AntigravityCliService
             $args[] = $addReadDir;
         }
 
-        $args[] = '--print=' . $prompt;
+        $args[] = '--print='.$prompt;
 
         $env = $this->buildProcessEnv($binary);
 
@@ -88,7 +94,7 @@ class AntigravityCliService
                 'stdout' => $output,
             ]);
 
-            throw new \RuntimeException('Antigravity AI gagal dieksekusi: ' . $this->summarizeCliError($detail, $process->getExitCode()));
+            throw new \RuntimeException('Antigravity AI gagal dieksekusi: '.$this->summarizeCliError($detail, $process->getExitCode()));
         }
 
         if ($output === '') {
@@ -150,11 +156,13 @@ class AntigravityCliService
             }
         }
 
-        if (PHP_OS_FAMILY === 'Windows') {
+        $normalizedBinary = $binary !== null ? str_replace('/', '\\', $binary) : '';
+        $isWindowsBinary = $normalizedBinary !== '' && preg_match('/^[A-Za-z]:\\\\/', $normalizedBinary) === 1;
+
+        if (PHP_OS_FAMILY === 'Windows' || $isWindowsBinary) {
             $userProfile = $env['USERPROFILE'] ?? '';
-            if ($userProfile === '' && $binary) {
-                $normalized = str_replace('/', '\\', $binary);
-                if (preg_match('/^(.+?)\\\\AppData\\\\Local\\\\agy\\\\bin\\\\agy\.exe$/i', $normalized, $m)) {
+            if ($userProfile === '' && $normalizedBinary !== '') {
+                if (preg_match('/^(.+?)\\\\AppData\\\\Local\\\\agy\\\\bin\\\\agy\.exe$/i', $normalizedBinary, $m)) {
                     $userProfile = $m[1];
                 }
             }
@@ -165,9 +173,9 @@ class AntigravityCliService
             if ($userProfile !== '') {
                 $env['USERPROFILE'] = $userProfile;
                 $env['HOME'] = $env['HOME'] ?? $userProfile;
-                $env['LOCALAPPDATA'] = $env['LOCALAPPDATA'] ?? ($userProfile . '\\AppData\\Local');
-                $env['APPDATA'] = $env['APPDATA'] ?? ($userProfile . '\\AppData\\Roaming');
-                $env['TEMP'] = $env['TEMP'] ?? ($userProfile . '\\AppData\\Local\\Temp');
+                $env['LOCALAPPDATA'] = $env['LOCALAPPDATA'] ?? ($userProfile.'\\AppData\\Local');
+                $env['APPDATA'] = $env['APPDATA'] ?? ($userProfile.'\\AppData\\Roaming');
+                $env['TEMP'] = $env['TEMP'] ?? ($userProfile.'\\AppData\\Local\\Temp');
                 $env['TMP'] = $env['TMP'] ?? $env['TEMP'];
 
                 if (strlen($userProfile) >= 3 && $userProfile[1] === ':') {
@@ -186,15 +194,65 @@ class AntigravityCliService
             if (! isset($env['PATH']) || $env['PATH'] === '') {
                 $env['PATH'] = 'C:\\Windows\\system32;C:\\Windows';
             }
+        } else {
+            $unixHome = $env['HOME'] ?? '';
+            if ($unixHome === '' && $binary !== null && preg_match('#^((?:/home|/Users)/[^/]+)/#', $binary, $m)) {
+                $unixHome = $m[1];
+            }
+            if ($unixHome === '') {
+                $unixHome = $this->resolveUnixHomeDirectory();
+            }
+
+            if ($unixHome !== '') {
+                $env['HOME'] = $unixHome;
+                $env['XDG_CONFIG_HOME'] = $env['XDG_CONFIG_HOME'] ?? ($unixHome.'/.config');
+                $env['XDG_CACHE_HOME'] = $env['XDG_CACHE_HOME'] ?? ($unixHome.'/.cache');
+            }
+
+            $env['TMPDIR'] = $env['TMPDIR'] ?? sys_get_temp_dir();
+
+            $extraPaths = array_filter([
+                $unixHome !== '' ? $unixHome.'/.local/bin' : null,
+                '/usr/local/bin',
+                '/usr/bin',
+                '/bin',
+            ]);
+            $currentPath = $env['PATH'] ?? '';
+            $mergedPaths = array_values(array_unique(array_filter(array_merge(
+                $extraPaths,
+                explode(PATH_SEPARATOR, $currentPath)
+            ))));
+            $env['PATH'] = implode(PATH_SEPARATOR, $mergedPaths);
         }
 
         return $env;
     }
 
+    protected function resolveUnixHomeDirectory(): string
+    {
+        if (PHP_OS_FAMILY === 'Windows') {
+            return '';
+        }
+
+        $home = trim((string) (getenv('HOME') ?: ($_SERVER['HOME'] ?? ($_ENV['HOME'] ?? ''))));
+        if ($home !== '' && is_dir($home)) {
+            return rtrim($home, '/');
+        }
+
+        if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
+            $pw = @posix_getpwuid(posix_geteuid());
+            if (is_array($pw) && ! empty($pw['dir']) && is_dir($pw['dir'])) {
+                return rtrim((string) $pw['dir'], '/');
+            }
+        }
+
+        return '';
+    }
+
     protected function summarizeCliError(string $detail, ?int $exitCode): string
     {
         if ($detail === '') {
-            return 'exit code ' . (string) $exitCode;
+            return 'exit code '.(string) $exitCode;
         }
 
         // Potong stack trace Go yang panjang agar pesan di UI tetap ringkas dan terbaca
@@ -204,7 +262,7 @@ class AntigravityCliService
         }
 
         if (mb_strlen($detail) > 360) {
-            $detail = mb_substr($detail, 0, 360) . '... (detail lengkap tercatat di storage/logs/laravel.log)';
+            $detail = mb_substr($detail, 0, 360).'... (detail lengkap tercatat di storage/logs/laravel.log)';
         }
 
         return $detail;

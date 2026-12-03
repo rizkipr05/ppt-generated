@@ -73,9 +73,25 @@ class SoapController extends Controller
         $selectedTemplateId = $request->integer('template_id') ?: (int) old('preferred_ppt_template_id');
         $selectedTemplate = $selectedTemplateId ? $templates->firstWhere('id', $selectedTemplateId) : null;
         $maxUploadMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
-        $initialMethod = $request->input('method') === 'ocr' ? 'ocr' : 'manual';
+        $requestedMethod = (string) $request->input('method', 'manual');
+        $initialMethod = in_array($requestedMethod, ['manual', 'notes', 'ocr'], true) ? $requestedMethod : 'manual';
 
         return view('doctor.soap.create', compact('doctor', 'patients', 'templates', 'selectedTemplateId', 'selectedTemplate', 'maxUploadMb', 'initialMethod'));
+    }
+
+    public function parseNotes(Request $request, OcrExtractionService $ocrService): JsonResponse
+    {
+        $v = $request->validate([
+            'raw_notes' => ['required', 'string', 'max:30000'],
+        ]);
+
+        $fields = $ocrService->parseSoapText($v['raw_notes']);
+
+        return response()->json([
+            'ok' => true,
+            'fields' => $fields,
+            'message' => 'Catatan Anamnesis IPD berhasil dipetakan ke formulir SOAP. Silakan periksa atau langsung proses dengan AI.',
+        ]);
     }
 
     public function extractOcr(
@@ -91,8 +107,8 @@ class SoapController extends Controller
         ]);
 
         $file = $request->file('soap_document');
-        $tempDir = 'soap_temp/' . auth()->id();
-        $storedName = now()->format('YmdHis') . '_' . Str::random(8) . '.' . $file->getClientOriginalExtension();
+        $tempDir = 'soap_temp/'.auth()->id();
+        $storedName = now()->format('YmdHis').'_'.Str::random(8).'.'.$file->getClientOriginalExtension();
         $storedPath = $file->storeAs($tempDir, $storedName, 'local');
 
         try {
@@ -122,7 +138,7 @@ class SoapController extends Controller
 
             return response()->json([
                 'ok' => false,
-                'message' => 'Gagal mengekstrak dokumen SOAP: ' . $e->getMessage(),
+                'message' => 'Gagal mengekstrak dokumen SOAP: '.$e->getMessage(),
             ], 422);
         }
     }
@@ -148,8 +164,8 @@ class SoapController extends Controller
         ]);
 
         $file = $request->file('soap_document');
-        $tempDir = 'soap_temp/' . auth()->id();
-        $storedName = now()->format('YmdHis') . '_' . Str::random(8) . '.' . $file->getClientOriginalExtension();
+        $tempDir = 'soap_temp/'.auth()->id();
+        $storedName = now()->format('YmdHis').'_'.Str::random(8).'.'.$file->getClientOriginalExtension();
         $storedPath = $file->storeAs($tempDir, $storedName, 'local');
 
         try {
@@ -164,19 +180,19 @@ class SoapController extends Controller
 
             return redirect()
                 ->back()
-                ->with('error', 'Gagal mengekstrak dokumen SOAP: ' . $e->getMessage());
+                ->with('error', 'Gagal mengekstrak dokumen SOAP: '.$e->getMessage());
         }
 
         $fields = is_array($result['fields'] ?? null) ? $result['fields'] : [];
 
         $mrn = trim((string) ($fields['medical_record_number'] ?? ''));
         if ($mrn === '') {
-            $mrn = 'RM-OCR-' . now()->format('YmdHis');
+            $mrn = 'RM-OCR-'.now()->format('YmdHis');
         }
 
         $patientName = trim((string) ($fields['patient_name'] ?? ''));
         if ($patientName === '') {
-            $patientName = 'Pasien Formulir SOAP (' . now()->format('d/m H:i') . ')';
+            $patientName = 'Pasien Formulir SOAP ('.now()->format('d/m H:i').')';
         }
 
         $rawGender = strtoupper(trim((string) ($fields['gender'] ?? 'L')));
@@ -229,6 +245,12 @@ class SoapController extends Controller
             if (! empty($fields['address'])) {
                 $patientPayload['address'] = Str::limit(trim((string) $fields['address']), 500, '');
             }
+            if (! empty($fields['religion'])) {
+                $patientPayload['religion'] = Str::limit(trim((string) $fields['religion']), 60, '');
+            }
+            if (! empty($fields['education_level'])) {
+                $patientPayload['education_level'] = Str::limit(trim((string) $fields['education_level']), 80, '');
+            }
             if (! empty($fields['occupation'])) {
                 $patientPayload['occupation'] = Str::limit(trim((string) $fields['occupation']), 120, '');
             }
@@ -269,7 +291,7 @@ class SoapController extends Controller
 
             $detail = SoapDetail::query()->create($detailPayload);
 
-            $destPath = 'soap_attachments/' . $soap->id . '/' . basename($storedPath);
+            $destPath = 'soap_attachments/'.$soap->id.'/'.basename($storedPath);
             Storage::disk('local')->move($storedPath, $destPath);
 
             SoapAttachment::query()->create([
@@ -308,19 +330,20 @@ class SoapController extends Controller
         } catch (Throwable $e) {
             return redirect()
                 ->route('doctor.soap.review', $soapRecord)
-                ->with('error', 'Formulir SOAP berhasil diekstrak dan disimpan, namun pemrosesan AI gagal: ' . $e->getMessage());
+                ->with('error', 'Formulir SOAP berhasil diekstrak dan disimpan, namun pemrosesan AI gagal: '.$e->getMessage());
         }
     }
 
     public function store(
         StoreSoapRequest $request,
         AiSoapService $aiService,
+        OcrExtractionService $ocrService,
         ActivityLogService $activityLog
     ): RedirectResponse {
         $doctor = auth()->user()->doctor;
         abort_unless($doctor !== null, 403);
 
-        $soapRecord = DB::transaction(function () use ($request, $doctor): SoapRecord {
+        $soapRecord = DB::transaction(function () use ($request, $doctor, $ocrService): SoapRecord {
             $patient = $this->resolvePatient($request);
 
             $soap = SoapRecord::query()->create([
@@ -337,7 +360,7 @@ class SoapController extends Controller
 
             $detail = SoapDetail::query()->create(array_merge(
                 ['soap_record_id' => $soap->id],
-                $request->only($this->detailFields())
+                $this->prepareDetailPayload($request, $ocrService)
             ));
 
             $this->attachUploadedFiles($request, $soap);
@@ -368,7 +391,7 @@ class SoapController extends Controller
             } catch (Throwable $e) {
                 return redirect()
                     ->route('doctor.soap.review', $soapRecord)
-                    ->with('error', 'Draft SOAP tersimpan, namun pemrosesan AI gagal: ' . $e->getMessage());
+                    ->with('error', 'Draft SOAP tersimpan, namun pemrosesan AI gagal: '.$e->getMessage());
             }
         }
 
@@ -403,6 +426,7 @@ class SoapController extends Controller
         StoreSoapRequest $request,
         SoapRecord $soapRecord,
         AiSoapService $aiService,
+        OcrExtractionService $ocrService,
         ActivityLogService $activityLog
     ): RedirectResponse {
         $this->authorize('update', $soapRecord);
@@ -411,7 +435,7 @@ class SoapController extends Controller
             return back()->with('error', 'SOAP yang sudah disetujui tidak dapat diubah melalui form input.');
         }
 
-        DB::transaction(function () use ($request, $soapRecord): void {
+        DB::transaction(function () use ($request, $soapRecord, $ocrService): void {
             $patient = $this->resolvePatient($request);
 
             $soapRecord->update([
@@ -422,7 +446,7 @@ class SoapController extends Controller
                 'input_method' => $request->input('input_method', $soapRecord->input_method),
             ]);
 
-            $soapRecord->detail->update($request->only($this->detailFields()));
+            $soapRecord->detail->update($this->prepareDetailPayload($request, $ocrService));
             $this->attachUploadedFiles($request, $soapRecord);
 
             $nextVersion = ((int) $soapRecord->revisions()->max('version_number')) + 1;
@@ -448,7 +472,7 @@ class SoapController extends Controller
             } catch (Throwable $e) {
                 return redirect()
                     ->route('doctor.soap.review', $soapRecord)
-                    ->with('error', 'Pemrosesan AI gagal: ' . $e->getMessage());
+                    ->with('error', 'Pemrosesan AI gagal: '.$e->getMessage());
             }
         }
 
@@ -479,6 +503,8 @@ class SoapController extends Controller
                     'date_of_birth' => $request->input('new_patient_dob'),
                     'age' => $request->input('new_patient_age'),
                     'address' => $request->input('new_patient_address'),
+                    'religion' => $request->input('new_patient_religion'),
+                    'education_level' => $request->input('new_patient_education'),
                     'occupation' => $request->input('new_patient_occupation'),
                     'created_by' => auth()->id(),
                 ]
@@ -491,8 +517,8 @@ class SoapController extends Controller
     protected function attachUploadedFiles(StoreSoapRequest $request, SoapRecord $soap): void
     {
         $tempPath = (string) $request->input('ocr_temp_path', '');
-        if ($tempPath !== '' && str_starts_with($tempPath, 'soap_temp/' . auth()->id() . '/') && Storage::disk('local')->exists($tempPath)) {
-            $destPath = 'soap_attachments/' . $soap->id . '/' . basename($tempPath);
+        if ($tempPath !== '' && str_starts_with($tempPath, 'soap_temp/'.auth()->id().'/') && Storage::disk('local')->exists($tempPath)) {
+            $destPath = 'soap_attachments/'.$soap->id.'/'.basename($tempPath);
             Storage::disk('local')->move($tempPath, $destPath);
 
             SoapAttachment::query()->create([
@@ -512,7 +538,7 @@ class SoapController extends Controller
         foreach (['lab_blood_image', 'lab_urine_image', 'ekg_image', 'cxr_image'] as $slotField) {
             if ($request->hasFile($slotField)) {
                 $image = $request->file($slotField);
-                $path = $image->store('soap_attachments/' . $soap->id, 'local');
+                $path = $image->store('soap_attachments/'.$soap->id, 'local');
                 SoapAttachment::query()->create([
                     'soap_record_id' => $soap->id,
                     'uploaded_by' => auth()->id(),
@@ -529,7 +555,7 @@ class SoapController extends Controller
 
         if ($request->hasFile('clinical_images')) {
             foreach ($request->file('clinical_images') as $image) {
-                $path = $image->store('soap_attachments/' . $soap->id, 'local');
+                $path = $image->store('soap_attachments/'.$soap->id, 'local');
                 SoapAttachment::query()->create([
                     'soap_record_id' => $soap->id,
                     'uploaded_by' => auth()->id(),
@@ -545,13 +571,51 @@ class SoapController extends Controller
         }
     }
 
+    protected function prepareDetailPayload(StoreSoapRequest $request, OcrExtractionService $ocrService): array
+    {
+        $payload = $request->only($this->detailFields());
+
+        $rawChecklist = $request->input('physical_exam_checklist');
+        if (is_string($rawChecklist) && trim($rawChecklist) !== '') {
+            $decodedChecklist = json_decode($rawChecklist, true);
+            $payload['physical_exam_checklist'] = is_array($decodedChecklist) ? $decodedChecklist : null;
+        } else {
+            $payload['physical_exam_checklist'] = null;
+        }
+
+        $composedHpi = $ocrService->composeHistoryOfPresentIllness($payload);
+        $manualHpi = trim((string) ($payload['history_of_present_illness'] ?? ''));
+        if ($manualHpi === '' && $composedHpi !== '') {
+            $payload['history_of_present_illness'] = $composedHpi;
+        } elseif ($manualHpi !== '' && $composedHpi !== '' && ! str_contains($manualHpi, 'Onset:') && ! str_contains($manualHpi, 'Kronologi:')) {
+            $payload['history_of_present_illness'] = $composedHpi."\nCatatan RPS: ".$manualHpi;
+        }
+
+        $composedPf = $ocrService->composeRegionalPhysicalExam($payload);
+        $manualPf = trim((string) ($payload['physical_examination'] ?? ''));
+        if ($manualPf === '' && $composedPf !== '') {
+            $payload['physical_examination'] = $composedPf;
+        }
+
+        return $payload;
+    }
+
     protected function detailFields(): array
     {
         return [
             'anamnesis_type',
             'chief_complaint',
+            'complaint_onset',
+            'complaint_location',
+            'complaint_quality',
+            'complaint_quantity',
+            'complaint_chronology',
+            'aggravating_factors',
+            'relieving_factors',
+            'associated_symptoms',
             'history_of_present_illness',
             'past_medical_history',
+            'hospitalization_history',
             'family_history',
             'medication_history',
             'allergy_history',
@@ -591,6 +655,6 @@ class SoapController extends Controller
 
     protected function generateSoapCode(): string
     {
-        return 'SOAP-' . now()->format('Ymd') . '-' . strtoupper(Str::random(5));
+        return 'SOAP-'.now()->format('Ymd').'-'.strtoupper(Str::random(5));
     }
 }

@@ -14,8 +14,17 @@ class SoapDetail extends Model
         'soap_record_id',
         'anamnesis_type',
         'chief_complaint',
+        'complaint_onset',
+        'complaint_location',
+        'complaint_quality',
+        'complaint_quantity',
+        'complaint_chronology',
+        'aggravating_factors',
+        'relieving_factors',
+        'associated_symptoms',
         'history_of_present_illness',
         'past_medical_history',
+        'hospitalization_history',
         'family_history',
         'medication_history',
         'allergy_history',
@@ -32,6 +41,7 @@ class SoapDetail extends Model
         'exam_thorax',
         'exam_abdomen',
         'exam_extremities',
+        'physical_exam_checklist',
         'supporting_examination',
         'lab_blood',
         'lab_urine',
@@ -61,6 +71,7 @@ class SoapDetail extends Model
     protected function casts(): array
     {
         return [
+            'physical_exam_checklist' => 'array',
             'missing_info_notes' => 'array',
             'morning_report_structured_json' => 'array',
         ];
@@ -77,8 +88,17 @@ class SoapDetail extends Model
             'subjective' => [
                 'anamnesis_type' => $this->anamnesis_type,
                 'chief_complaint' => $this->chief_complaint,
+                'complaint_onset' => $this->complaint_onset,
+                'complaint_location' => $this->complaint_location,
+                'complaint_quality' => $this->complaint_quality,
+                'complaint_quantity' => $this->complaint_quantity,
+                'complaint_chronology' => $this->complaint_chronology,
+                'aggravating_factors' => $this->aggravating_factors,
+                'relieving_factors' => $this->relieving_factors,
+                'associated_symptoms' => $this->associated_symptoms,
                 'history_of_present_illness' => $this->history_of_present_illness,
                 'past_medical_history' => $this->past_medical_history,
+                'hospitalization_history' => $this->hospitalization_history,
                 'family_history' => $this->family_history,
                 'medication_history' => $this->medication_history,
                 'allergy_history' => $this->allergy_history,
@@ -126,11 +146,11 @@ class SoapDetail extends Model
     public function vitalSignsSummary(): string
     {
         $parts = array_filter([
-            $this->blood_pressure ? 'TD: ' . $this->blood_pressure . ' mmHg' : null,
-            $this->heart_rate ? 'Nadi: ' . $this->heart_rate . ' x/mnt' : null,
-            $this->temperature ? 'Suhu: ' . $this->temperature . ' °C' : null,
-            $this->respiratory_rate ? 'RR: ' . $this->respiratory_rate . ' x/mnt' : null,
-            $this->oxygen_saturation ? 'SpO2: ' . $this->oxygen_saturation . ' %' : null,
+            $this->blood_pressure ? 'TD: '.$this->blood_pressure.' mmHg' : null,
+            $this->heart_rate ? 'Nadi: '.$this->heart_rate.' x/mnt' : null,
+            $this->temperature ? 'Suhu: '.$this->temperature.' °C' : null,
+            $this->respiratory_rate ? 'RR: '.$this->respiratory_rate.' x/mnt' : null,
+            $this->oxygen_saturation ? 'SpO2: '.$this->oxygen_saturation.' %' : null,
         ]);
 
         return implode(' | ', $parts) ?: 'Tanda vital belum tercatat';

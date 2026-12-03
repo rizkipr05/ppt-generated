@@ -7,6 +7,7 @@
                 <div><dt class="text-xs text-slate-500">Jenis Kelamin / Umur</dt><dd>{{ $patient->gender_label }} • {{ $patient->computed_age !== null ? $patient->computed_age . ' tahun' : '-' }}</dd></div>
                 <div><dt class="text-xs text-slate-500">Golongan Darah</dt><dd>{{ $patient->blood_type ?: '-' }}</dd></div>
                 <div><dt class="text-xs text-slate-500">Catatan Alergi</dt><dd>{{ $patient->allergies_note ?: 'Tidak ada catatan' }}</dd></div>
+                <div><dt class="text-xs text-slate-500">Agama / Pendidikan</dt><dd>{{ $patient->religion ?: '-' }} • {{ $patient->education_level ?: '-' }}</dd></div>
                 <div><dt class="text-xs text-slate-500">Pekerjaan</dt><dd>{{ $patient->occupation ?: '-' }}</dd></div>
                 <div><dt class="text-xs text-slate-500">Alamat</dt><dd>{{ $patient->address ?: '-' }}</dd></div>
             </dl>

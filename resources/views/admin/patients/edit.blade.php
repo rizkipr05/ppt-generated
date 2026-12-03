@@ -41,6 +41,14 @@
                     <input type="text" name="phone" value="{{ old('phone', $patient->phone) }}" class="saas-input">
                 </div>
                 <div>
+                    <label class="saas-label">Agama</label>
+                    <input type="text" name="religion" value="{{ old('religion', $patient->religion) }}" class="saas-input">
+                </div>
+                <div>
+                    <label class="saas-label">Pendidikan</label>
+                    <input type="text" name="education_level" value="{{ old('education_level', $patient->education_level) }}" class="saas-input">
+                </div>
+                <div>
                     <label class="saas-label">Pekerjaan</label>
                     <input type="text" name="occupation" value="{{ old('occupation', $patient->occupation) }}" class="saas-input">
                 </div>

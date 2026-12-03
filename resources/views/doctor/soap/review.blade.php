@@ -76,10 +76,31 @@
                         <div class="p-3 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0]">
                             <p class="font-bold text-[#2563EB] uppercase mb-1">Subjective (S)</p>
                             <p><strong>Keluhan Utama:</strong> {{ $d?->chief_complaint ?: '-' }}</p>
-                            <p><strong>RPS:</strong> {{ $d?->history_of_present_illness ?: '-' }}</p>
+                            @if($d?->complaint_onset || $d?->complaint_chronology || $d?->aggravating_factors || $d?->relieving_factors || $d?->associated_symptoms)
+                                <div class="my-1.5 pl-2.5 border-l-2 border-blue-200 space-y-0.5 text-[11px] text-slate-600">
+                                    @if($d?->complaint_onset)<p><strong>Onset:</strong> {{ $d->complaint_onset }}</p>@endif
+                                    @if($d?->complaint_location)<p><strong>Lokasi:</strong> {{ $d->complaint_location }}</p>@endif
+                                    @if($d?->complaint_quality)<p><strong>Kualitas:</strong> {{ $d->complaint_quality }}</p>@endif
+                                    @if($d?->complaint_quantity)<p><strong>Kuantitas:</strong> {{ $d->complaint_quantity }}</p>@endif
+                                    @if($d?->complaint_chronology)<p><strong>Kronologi:</strong> {{ $d->complaint_chronology }}</p>@endif
+                                    @if($d?->relieving_factors)<p><strong>Faktor (-):</strong> {{ $d->relieving_factors }}</p>@endif
+                                    @if($d?->aggravating_factors)<p><strong>Faktor (+):</strong> {{ $d->aggravating_factors }}</p>@endif
+                                    @if($d?->associated_symptoms)<p><strong>Gejala Lainnya:</strong> {{ $d->associated_symptoms }}</p>@endif
+                                </div>
+                            @endif
+                            <p class="whitespace-pre-line"><strong>RPS:</strong> {{ $d?->history_of_present_illness ?: '-' }}</p>
                             <p><strong>RPD:</strong> {{ $d?->past_medical_history ?: '-' }}</p>
+                            @if($d?->hospitalization_history)
+                                <p><strong>Riwayat RMS/MRS:</strong> {{ $d->hospitalization_history }}</p>
+                            @endif
+                            @if($d?->family_history)
+                                <p><strong>RPK:</strong> {{ $d->family_history }}</p>
+                            @endif
                             <p><strong>Obat:</strong> {{ $d?->medication_history ?: '-' }}</p>
                             <p><strong>Alergi:</strong> {{ $d?->allergy_history ?: '-' }}</p>
+                            @if($d?->social_history)
+                                <p><strong>Sosial:</strong> {{ $d->social_history }}</p>
+                            @endif
                         </div>
 
                         <div class="p-3 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0]">

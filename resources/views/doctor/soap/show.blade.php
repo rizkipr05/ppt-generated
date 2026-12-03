@@ -23,6 +23,9 @@
                 <div><dt class="text-xs text-slate-500">Nama Pasien</dt><dd class="font-semibold">{{ $soapRecord->patient?->full_name }}</dd></div>
                 <div><dt class="text-xs text-slate-500">No. Rekam Medis</dt><dd class="font-mono text-[#2563EB]">{{ $soapRecord->patient?->medical_record_number }}</dd></div>
                 <div><dt class="text-xs text-slate-500">Jenis Kelamin / Umur</dt><dd>{{ $soapRecord->patient?->gender_label }} • {{ $soapRecord->patient?->computed_age ?? '-' }} thn</dd></div>
+                <div><dt class="text-xs text-slate-500">Agama / Pendidikan</dt><dd>{{ $soapRecord->patient?->religion ?: '-' }} • {{ $soapRecord->patient?->education_level ?: '-' }}</dd></div>
+                <div><dt class="text-xs text-slate-500">Pekerjaan</dt><dd>{{ $soapRecord->patient?->occupation ?: '-' }}</dd></div>
+                <div><dt class="text-xs text-slate-500">Alamat</dt><dd>{{ $soapRecord->patient?->address ?: '-' }}</dd></div>
                 <div><dt class="text-xs text-slate-500">Tanggal Periksa</dt><dd>{{ $soapRecord->exam_date?->translatedFormat('d F Y') }}</dd></div>
                 <div><dt class="text-xs text-slate-500">Ruangan / Unit</dt><dd>{{ $soapRecord->department }}</dd></div>
             </dl>

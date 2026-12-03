@@ -30,4 +30,14 @@ class AntigravityCliServiceTest extends TestCase
             $_SERVER = $originalServer;
         }
     }
+
+    public function test_build_process_env_populates_unix_home_and_local_bin_path(): void
+    {
+        /** @var AntigravityCliService $cli */
+        $cli = app(AntigravityCliService::class);
+        $env = $cli->buildProcessEnv('/home/demo/.local/bin/agy');
+
+        $this->assertNotEmpty($env['HOME'] ?? '');
+        $this->assertStringContainsString('.local/bin', $env['PATH'] ?? '');
+    }
 }

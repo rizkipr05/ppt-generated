@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\AiProcessingLog;
 use App\Models\SoapRecord;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
 use Smalot\PdfParser\Parser as PdfParser;
 use Throwable;
@@ -124,7 +125,7 @@ class OcrExtractionService
                 'soap_record_id' => $soapRecord?->id,
                 'user_id' => $user?->id,
                 'process_type' => 'ocr_extraction',
-                'provider' => $ocrProvider . ' (fallback)',
+                'provider' => $ocrProvider.' (fallback)',
                 'model' => 'local-parser',
                 'endpoint' => null,
                 'status' => 'fallback',
@@ -156,75 +157,453 @@ class OcrExtractionService
     public function parseSoapText(string $text): array
     {
         $normalized = str_replace(["\r\n", "\r"], "\n", $text);
+        $lines = explode("\n", $normalized);
 
-        $extract = static function (array $labels) use ($normalized): string {
-            $pattern = '/^(?:' . implode('|', $labels) . ')\s*[:\-]\s*(.+)$/im';
-            if (preg_match($pattern, $normalized, $matches)) {
-                return trim($matches[1]);
+        $fields = [
+            'patient_name' => '',
+            'medical_record_number' => '',
+            'gender' => '',
+            'age' => '',
+            'address' => '',
+            'religion' => '',
+            'education_level' => '',
+            'occupation' => '',
+            'exam_date' => '',
+            'department' => '',
+            'anamnesis_type' => '',
+            'chief_complaint' => '',
+            'complaint_onset' => '',
+            'complaint_location' => '',
+            'complaint_quality' => '',
+            'complaint_quantity' => '',
+            'complaint_chronology' => '',
+            'aggravating_factors' => '',
+            'relieving_factors' => '',
+            'associated_symptoms' => '',
+            'history_of_present_illness' => '',
+            'past_medical_history' => '',
+            'hospitalization_history' => '',
+            'family_history' => '',
+            'medication_history' => '',
+            'allergy_history' => '',
+            'social_history' => '',
+            'general_condition' => '',
+            'gcs' => '',
+            'blood_pressure' => '',
+            'heart_rate' => '',
+            'temperature' => '',
+            'respiratory_rate' => '',
+            'oxygen_saturation' => '',
+            'physical_examination' => '',
+            'exam_head_neck' => '',
+            'exam_thorax' => '',
+            'exam_abdomen' => '',
+            'exam_extremities' => '',
+            'supporting_examination' => '',
+            'lab_blood' => '',
+            'lab_urine' => '',
+            'ekg_findings' => '',
+            'cxr_findings' => '',
+            'diagnosis' => '',
+            'secondary_diagnoses' => '',
+            'complication_diagnoses' => '',
+            'differential_diagnosis' => '',
+            'medical_problems' => '',
+            'diagnostic_plan' => '',
+            'therapy' => '',
+            'medication_plan' => '',
+            'monitoring_plan' => '',
+            'education' => '',
+            'follow_up_plan' => '',
+        ];
+
+        $inPhysicalExam = false;
+        $currentField = null;
+        $currentRegion = null;
+        $regionItems = [
+            'exam_head_neck' => [],
+            'exam_thorax' => [],
+            'exam_abdomen' => [],
+            'exam_extremities' => [],
+        ];
+
+        $colonLabelMap = [
+            'patient_name' => 'Nama Pasien|Nama|Patient Name',
+            'medical_record_number' => 'No\.?\s*RM|Nomor Rekam Medis|Rekam Medis|RM|MRN',
+            'gender_raw' => 'Jenis Kelamin|Gender|Sex|JK',
+            'age_raw' => 'Umur|Usia|Age',
+            'address' => 'Alamat|Address',
+            'religion' => 'Agama|Religion',
+            'education_level' => 'Pendidikan(?:\s*Terakhir)?|Education',
+            'occupation' => 'Pekerjaan|Occupation',
+            'exam_date_raw' => 'Tanggal Pemeriksaan|Tanggal MRS|Tanggal|Exam Date',
+            'department' => 'Ruangan|Unit Pelayanan|Unit|Poli|Departemen',
+            'anamnesis_type' => 'Jenis Anamnesis',
+            'chief_complaint' => 'Keluhan Utama|KU|Chief Complaint|S\s*\(Keluhan\)|Subjective',
+            'complaint_onset' => 'Onset',
+            'complaint_location' => 'Lokasi',
+            'complaint_quality' => 'Kualitas',
+            'complaint_quantity' => 'Kuantitas',
+            'complaint_chronology' => 'Kronologi',
+            'history_of_present_illness' => 'Riwayat Penyakit Sekarang|RPS|HPI',
+            'past_medical_history' => 'Riwayat Penyakit Dahulu|Riwayat Peny\.?\s*Dahulu|RPD|PMH',
+            'hospitalization_history' => 'Riwayat\s*(?:RMS|MRS)|Riwayat\s*Opname|Riwayat\s*Rawat\s*Inap',
+            'family_history' => 'Riwayat\s*Peny(?:akit)?\.?\s*Keluarga|RPK',
+            'medication_history' => 'Riwayat Pengobatan|RPO|Riwayat Obat',
+            'allergy_history' => 'Riwayat Alergi|R\.?\s*Alergi|Alergi',
+            'social_history' => 'Riwayat Sosial|R\.?\s*Sosial',
+            'supporting_examination' => 'Pemeriksaan Penunjang|Penunjang|Radiologi',
+            'lab_blood' => 'Lab Darah|Darah Lengkap|Kimia Darah',
+            'lab_urine' => 'Lab Urine|Urinalisa',
+            'ekg_findings' => 'Pemeriksaan EKG|EKG',
+            'cxr_findings' => 'Pemeriksaan CXR|CXR|Foto Toraks',
+            'diagnosis' => 'Dx Utama|Diagnosis Kerja|Diagnosis|Diagnosa|Assessment',
+            'secondary_diagnoses' => 'Dx Sekunder|Diagnosis Sekunder',
+            'complication_diagnoses' => 'Dx Komplikasi|Komplikasi',
+            'differential_diagnosis' => 'Diagnosis Banding|DD',
+            'medical_problems' => 'Masalah Medis|Problem Medis',
+            'diagnostic_plan' => 'Rencana Pemeriksaan|Diagnosis \(Pdx\)|Pdx|Diagnostic Plan',
+            'therapy' => 'Terapi \(Ptx\)|Terapi|Ptx|Tatalaksana|Therapy|Planning',
+            'medication_plan' => 'Pengobatan|Terapi Obat|Resep',
+            'monitoring_plan' => 'Monitoring \(Pmx\)|Monitoring|Pmx',
+            'education' => 'Edukasi|Education',
+            'follow_up_plan' => 'Rencana Tindak Lanjut|Follow Up|Kontrol',
+        ];
+
+        $genderRaw = '';
+        $ageRaw = '';
+        $examDateRaw = '';
+
+        foreach ($lines as $rawLine) {
+            $trimmed = trim($rawLine);
+            if ($trimmed === '') {
+                continue;
             }
 
-            return '';
-        };
+            if (preg_match('/^Anamnesis\s+([A-Za-z\s]+?)(?:\s+(\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?))?$/iu', $trimmed, $hdrMatch)) {
+                $deptHint = strtoupper(trim($hdrMatch[1]));
+                if ($fields['department'] === '') {
+                    $fields['department'] = $deptHint === 'IPD' ? 'Penyakit Dalam' : trim($hdrMatch[1]);
+                }
+                if ($examDateRaw === '' && ! empty($hdrMatch[2])) {
+                    $examDateRaw = $hdrMatch[2];
+                }
 
-        $genderRaw = strtolower($extract(['Jenis Kelamin', 'Gender', 'Sex', 'JK']));
-        $gender = '';
-        if (str_contains($genderRaw, 'p') || str_contains($genderRaw, 'wanita') || str_contains($genderRaw, 'perempuan')) {
-            $gender = 'P';
-        } elseif (str_contains($genderRaw, 'l') || str_contains($genderRaw, 'pria') || str_contains($genderRaw, 'laki')) {
-            $gender = 'L';
+                continue;
+            }
+
+            $marker = 'none';
+            $cleanLine = $trimmed;
+            if (preg_match('/^(?:[✓✔☑✅]|\[\s*[xXvV]\s*\])\s*(.*)$/u', $cleanLine, $m)) {
+                $marker = 'checked';
+                $cleanLine = trim($m[1]);
+            } elseif (preg_match('/^(?:[○◯⚪●]|\[\s*\])\s*(.*)$/u', $cleanLine, $m)) {
+                $marker = 'unchecked';
+                $cleanLine = trim($m[1]);
+            } else {
+                $cleanLine = preg_replace('/^(?:\d+[\.\)]\s*|[-•*]\s*)/u', '', $cleanLine) ?? $cleanLine;
+                $cleanLine = trim($cleanLine);
+            }
+
+            if ($cleanLine === '') {
+                continue;
+            }
+
+            if (preg_match('/^(?:Faktor\s*\(\-\)|Faktor\s*Memperingan|Memperingan)(?:\s*[:\-]\s*|\s+)(.*)$/iu', $cleanLine, $m)) {
+                $inPhysicalExam = false;
+                $currentField = 'relieving_factors';
+                $fields['relieving_factors'] = trim($m[1]);
+
+                continue;
+            }
+            if (preg_match('/^(?:Faktor\s*\(\-\)|Faktor\s*Memperingan)$/iu', $cleanLine)) {
+                $inPhysicalExam = false;
+                $currentField = null;
+
+                continue;
+            }
+
+            if (preg_match('/^(?:Faktor\s*\(\+\)|Faktor\s*Memperberat|Memperberat)(?:\s*[:\-]\s*|\s+)(.*)$/iu', $cleanLine, $m)) {
+                $inPhysicalExam = false;
+                $currentField = 'aggravating_factors';
+                $fields['aggravating_factors'] = trim($m[1]);
+
+                continue;
+            }
+            if (preg_match('/^(?:Faktor\s*\(\+\)|Faktor\s*Memperberat)$/iu', $cleanLine)) {
+                $inPhysicalExam = false;
+                $currentField = null;
+
+                continue;
+            }
+
+            if (preg_match('/^(?:Gejala\s*Lain(?:nya)?|Keluhan\s*Penyerta|Keluhan\s*Tambahan)(?:\s*[:\-]\s*|\s+)(.*)$/iu', $cleanLine, $m)) {
+                $inPhysicalExam = false;
+                $currentField = 'associated_symptoms';
+                $fields['associated_symptoms'] = trim($m[1]);
+
+                continue;
+            }
+            if (preg_match('/^(?:Gejala\s*Lain(?:nya)?|Keluhan\s*Penyerta)$/iu', $cleanLine)) {
+                $inPhysicalExam = false;
+                $currentField = null;
+
+                continue;
+            }
+
+            if (preg_match('/^(?:Pemeriksaan\s*Fisik|PF|Physical\s*Exam|Objective)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                $inPhysicalExam = true;
+                $currentField = null;
+                $currentRegion = null;
+                $inlinePf = trim((string) ($m[1] ?? ''));
+                if ($inlinePf !== '') {
+                    $fields['physical_examination'] = $inlinePf;
+                }
+
+                continue;
+            }
+
+            $matchedTopLabel = false;
+            foreach ($colonLabelMap as $targetKey => $labelRegex) {
+                if (preg_match('/^(?:'.$labelRegex.')\s*[:\-]\s*(.*)$/iu', $cleanLine, $m)) {
+                    $val = trim($m[1]);
+                    $inPhysicalExam = false;
+                    $currentRegion = null;
+
+                    if ($targetKey === 'gender_raw') {
+                        $genderRaw = $val;
+                        $currentField = null;
+                    } elseif ($targetKey === 'age_raw') {
+                        $ageRaw = $val;
+                        $currentField = null;
+                    } elseif ($targetKey === 'exam_date_raw') {
+                        $examDateRaw = $val;
+                        $currentField = null;
+                    } else {
+                        $fields[$targetKey] = $val;
+                        $currentField = $targetKey;
+                    }
+                    $matchedTopLabel = true;
+                    break;
+                }
+            }
+            if ($matchedTopLabel) {
+                continue;
+            }
+
+            if (preg_match('/^(?:Keadaan\s*Umum)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                $val = trim((string) ($m[1] ?? ''));
+                if ($val !== '') {
+                    $fields['general_condition'] = $val;
+                }
+                $currentField = null;
+
+                continue;
+            }
+            if (preg_match('/^GCS(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                $val = trim((string) ($m[1] ?? ''));
+                if ($val !== '') {
+                    $fields['gcs'] = $val;
+                }
+                $currentField = null;
+
+                continue;
+            }
+            if (preg_match('/^(?:TTV|Tanda\s*Vital)$/iu', $cleanLine)) {
+                $inPhysicalExam = true;
+                $currentField = null;
+                $currentRegion = null;
+
+                continue;
+            }
+            if (preg_match('/^(?:Tekanan\s*Darah|TD|BP)(?:\s*[:\-]\s*|\s+)([0-9]{2,3}\s*\/\s*[0-9]{2,3}.*)$/iu', $cleanLine, $m) || preg_match('/^(?:Tekanan\s*Darah|TD|BP)\s*[:\-]?\s*$/iu', $cleanLine)) {
+                if (! empty($m[1])) {
+                    $fields['blood_pressure'] = preg_replace('/\s+/', '', trim($m[1])) ?? trim($m[1]);
+                }
+                $currentField = null;
+
+                continue;
+            }
+            if (preg_match('/^(?:Nadi|Denyut\s*Nadi|HR)(?:\s*[:\-]\s*|\s+)(.+)$/iu', $cleanLine, $m) || preg_match('/^(?:Nadi|Denyut\s*Nadi|HR)\s*[:\-]?\s*$/iu', $cleanLine)) {
+                if (! empty($m[1])) {
+                    $fields['heart_rate'] = preg_replace('/[^\d\.]/', '', $m[1]) ?? '';
+                }
+                $currentField = null;
+
+                continue;
+            }
+            if (preg_match('/^(?:Respiratory\s*Rate|RR|Laju\s*Napas)(?:\s*[:\-]\s*|\s+)(.+)$/iu', $cleanLine, $m) || preg_match('/^(?:Respiratory\s*Rate|RR|Laju\s*Napas)\s*[:\-]?\s*$/iu', $cleanLine)) {
+                if (! empty($m[1])) {
+                    $fields['respiratory_rate'] = preg_replace('/[^\d\.]/', '', $m[1]) ?? '';
+                }
+                $currentField = null;
+
+                continue;
+            }
+            if (preg_match('/^(?:Suhu\s*Tubuh|Suhu|Temp|T)(?:\s*[:\-]\s*|\s+)([0-9]{2}(?:[\.,][0-9]+)?.*)$/iu', $cleanLine, $m) || preg_match('/^(?:Suhu\s*Tubuh|Suhu|Temp|T)\s*[:\-]?\s*$/iu', $cleanLine)) {
+                if (! empty($m[1])) {
+                    $fields['temperature'] = str_replace(',', '.', preg_replace('/[^\d\.,]/', '', $m[1]) ?? '');
+                }
+                $currentField = null;
+
+                continue;
+            }
+            if (preg_match('/^(?:Saturasi\s*Oksigen|SpO2|Sat\s*O2)(?:\s*[:\-]\s*|\s+)(.+)$/iu', $cleanLine, $m) || preg_match('/^(?:Saturasi\s*Oksigen|SpO2|Sat\s*O2)\s*[:\-]?\s*$/iu', $cleanLine)) {
+                if (! empty($m[1])) {
+                    $fields['oxygen_saturation'] = preg_replace('/[^\d\.]/', '', $m[1]) ?? '';
+                }
+                $currentField = null;
+
+                continue;
+            }
+
+            if ($inPhysicalExam) {
+                if (preg_match('/^(?:Kepala\s*\/\s*Leher|Kepala(?:\s*&\s*Leher)?)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                    $currentRegion = 'exam_head_neck';
+                    if (trim((string) ($m[1] ?? '')) !== '') {
+                        $regionItems['exam_head_neck'][] = ['text' => trim($m[1]), 'marker' => 'none'];
+                    }
+
+                    continue;
+                }
+                if (preg_match('/^(?:Thorax|Toraks)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                    $currentRegion = 'exam_thorax';
+                    if (trim((string) ($m[1] ?? '')) !== '') {
+                        $regionItems['exam_thorax'][] = ['text' => trim($m[1]), 'marker' => 'none'];
+                    }
+
+                    continue;
+                }
+                if (preg_match('/^(?:Pulmo|Paru)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                    $currentRegion = 'exam_thorax';
+                    if (trim((string) ($m[1] ?? '')) !== '') {
+                        $regionItems['exam_thorax'][] = ['text' => 'Pulmo: '.trim($m[1]), 'marker' => 'none'];
+                    }
+
+                    continue;
+                }
+                if (preg_match('/^Abdomen(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                    $currentRegion = 'exam_abdomen';
+                    if (trim((string) ($m[1] ?? '')) !== '') {
+                        $regionItems['exam_abdomen'][] = ['text' => trim($m[1]), 'marker' => 'none'];
+                    }
+
+                    continue;
+                }
+                if (preg_match('/^Ekstremitas(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m) && ! preg_match('/^Ekstremitas\s+(?:atas|bawah)/iu', $cleanLine)) {
+                    $currentRegion = 'exam_extremities';
+                    if (trim((string) ($m[1] ?? '')) !== '') {
+                        $regionItems['exam_extremities'][] = ['text' => trim($m[1]), 'marker' => 'none'];
+                    }
+
+                    continue;
+                }
+
+                if ($currentRegion !== null) {
+                    if (preg_match('/^A\/I\/C\/D\s*:\s*$/iu', $cleanLine)) {
+                        continue;
+                    }
+                    $regionItems[$currentRegion][] = [
+                        'text' => $cleanLine,
+                        'marker' => $marker,
+                    ];
+                }
+
+                continue;
+            }
+
+            if ($currentField !== null && array_key_exists($currentField, $fields)) {
+                $fields[$currentField] = $fields[$currentField] !== ''
+                    ? $fields[$currentField].' '.$cleanLine
+                    : $cleanLine;
+            }
         }
 
-        return [
-            'patient_name' => $extract(['Nama Pasien', 'Nama', 'Patient Name']),
-            'medical_record_number' => $extract(['No\.?\s*RM', 'Nomor Rekam Medis', 'Rekam Medis', 'RM', 'MRN']),
-            'gender' => $gender,
-            'age' => preg_replace('/\D+/', '', $extract(['Umur', 'Usia', 'Age'])),
-            'address' => $extract(['Alamat', 'Address']),
-            'occupation' => $extract(['Pekerjaan', 'Occupation']),
-            'exam_date' => $this->normalizeDate($extract(['Tanggal Pemeriksaan', 'Tanggal MRS', 'Tanggal', 'Exam Date'])),
-            'department' => $extract(['Ruangan', 'Unit Pelayanan', 'Unit', 'Poli', 'Departemen']),
-            'chief_complaint' => $extract(['Keluhan Utama', 'KU', 'Chief Complaint', 'S\s*\(Keluhan\)', 'Subjective']),
-            'history_of_present_illness' => $extract(['Riwayat Penyakit Sekarang', 'RPS', 'HPI']),
-            'past_medical_history' => $extract(['Riwayat Penyakit Dahulu', 'RPD', 'PMH']),
-            'family_history' => $extract(['Riwayat Penyakit Keluarga', 'RPK']),
-            'medication_history' => $extract(['Riwayat Pengobatan', 'RPO', 'Riwayat Obat']),
-            'allergy_history' => $extract(['Riwayat Alergi', 'R\.?\s*Alergi', 'Alergi']),
-            'social_history' => $extract(['Riwayat Sosial', 'R\.?\s*Sosial']),
-            'general_condition' => $extract(['Keadaan Umum']),
-            'gcs' => $extract(['GCS']),
-            'blood_pressure' => $extract(['Tekanan Darah', 'TD', 'BP']),
-            'heart_rate' => preg_replace('/[^\d\.]/', '', $extract(['Nadi', 'Denyut Nadi', 'HR'])),
-            'temperature' => preg_replace('/[^\d\.,]/', '', $extract(['Suhu Tubuh', 'Suhu', 'Temp'])),
-            'respiratory_rate' => preg_replace('/[^\d\.]/', '', $extract(['Respiratory Rate', 'RR', 'Laju Napas'])),
-            'oxygen_saturation' => preg_replace('/[^\d\.]/', '', $extract(['Saturasi Oksigen', 'SpO2', 'Sat O2'])),
-            'physical_examination' => $extract(['Pemeriksaan Fisik', 'PF', 'Physical Exam', 'Objective']),
-            'exam_head_neck' => $extract(['Kepala\s*\/\s*Leher', 'Kepala']),
-            'exam_thorax' => $extract(['Thorax', 'Cor', 'Pulmo']),
-            'exam_abdomen' => $extract(['Abdomen']),
-            'exam_extremities' => $extract(['Ekstremitas']),
-            'supporting_examination' => $extract(['Pemeriksaan Penunjang', 'Penunjang', 'Lab', 'Radiologi']),
-            'lab_blood' => $extract(['Lab Darah', 'Darah Lengkap', 'Kimia Darah']),
-            'lab_urine' => $extract(['Lab Urine', 'Urinalisa']),
-            'ekg_findings' => $extract(['Pemeriksaan EKG', 'EKG']),
-            'cxr_findings' => $extract(['Pemeriksaan CXR', 'CXR', 'Foto Toraks']),
-            'diagnosis' => $extract(['Dx Utama', 'Diagnosis Kerja', 'Diagnosis', 'Diagnosa', 'Assessment']),
-            'secondary_diagnoses' => $extract(['Dx Sekunder', 'Diagnosis Sekunder']),
-            'complication_diagnoses' => $extract(['Dx Komplikasi', 'Komplikasi']),
-            'differential_diagnosis' => $extract(['Diagnosis Banding', 'DD']),
-            'medical_problems' => $extract(['Masalah Medis', 'Problem Medis']),
-            'diagnostic_plan' => $extract(['Rencana Pemeriksaan', 'Diagnosis \(Pdx\)', 'Pdx', 'Diagnostic Plan']),
-            'therapy' => $extract(['Terapi \(Ptx\)', 'Terapi', 'Ptx', 'Tatalaksana', 'Therapy', 'Planning']),
-            'medication_plan' => $extract(['Pengobatan', 'Terapi Obat', 'Resep']),
-            'monitoring_plan' => $extract(['Monitoring \(Pmx\)', 'Monitoring', 'Pmx']),
-            'education' => $extract(['Edukasi', 'Education']),
-            'follow_up_plan' => $extract(['Rencana Tindak Lanjut', 'Follow Up', 'Kontrol']),
-        ];
+        foreach ($regionItems as $regionKey => $items) {
+            if ($fields[$regionKey] !== '' || $items === []) {
+                continue;
+            }
+            $hasChecked = false;
+            foreach ($items as $item) {
+                if ($item['marker'] === 'checked') {
+                    $hasChecked = true;
+                    break;
+                }
+            }
+            $selected = [];
+            foreach ($items as $item) {
+                if ($hasChecked) {
+                    if ($item['marker'] === 'checked' || $item['marker'] === 'none') {
+                        $selected[] = $item['text'];
+                    }
+                } else {
+                    $selected[] = $item['text'];
+                }
+            }
+            if ($selected !== []) {
+                $fields[$regionKey] = implode("\n", $selected);
+            }
+        }
+
+        $genderLower = strtolower($genderRaw);
+        if (str_contains($genderLower, 'p') || str_contains($genderLower, 'wanita') || str_contains($genderLower, 'perempuan')) {
+            $fields['gender'] = 'P';
+        } elseif (str_contains($genderLower, 'l') || str_contains($genderLower, 'pria') || str_contains($genderLower, 'laki')) {
+            $fields['gender'] = 'L';
+        }
+
+        $fields['age'] = preg_replace('/\D+/', '', $ageRaw) ?? '';
+        if ($fields['patient_name'] !== '' && preg_match('/^x+$/i', $fields['patient_name'])) {
+            $fields['patient_name'] = '';
+        }
+        if ($fields['medical_record_number'] !== '' && preg_match('/^x+$/i', $fields['medical_record_number'])) {
+            $fields['medical_record_number'] = '';
+        }
+        $fields['exam_date'] = $this->normalizeDate($examDateRaw);
+
+        if ($fields['history_of_present_illness'] === '') {
+            $fields['history_of_present_illness'] = $this->composeHistoryOfPresentIllness($fields);
+        }
+
+        if ($fields['physical_examination'] === '') {
+            $fields['physical_examination'] = $this->composeRegionalPhysicalExam($fields);
+        }
+
+        return $fields;
+    }
+
+    public function composeHistoryOfPresentIllness(array $fields): string
+    {
+        $parts = array_filter([
+            filled($fields['complaint_onset'] ?? null) ? 'Onset: '.trim((string) $fields['complaint_onset']) : null,
+            filled($fields['complaint_location'] ?? null) ? 'Lokasi: '.trim((string) $fields['complaint_location']) : null,
+            filled($fields['complaint_quality'] ?? null) ? 'Kualitas: '.trim((string) $fields['complaint_quality']) : null,
+            filled($fields['complaint_quantity'] ?? null) ? 'Kuantitas: '.trim((string) $fields['complaint_quantity']) : null,
+            filled($fields['complaint_chronology'] ?? null) ? 'Kronologi: '.trim((string) $fields['complaint_chronology']) : null,
+            filled($fields['aggravating_factors'] ?? null) ? 'Faktor memperberat (+): '.trim((string) $fields['aggravating_factors']) : null,
+            filled($fields['relieving_factors'] ?? null) ? 'Faktor memperingan (-): '.trim((string) $fields['relieving_factors']) : null,
+            filled($fields['associated_symptoms'] ?? null) ? 'Gejala penyerta lainnya: '.trim((string) $fields['associated_symptoms']) : null,
+        ]);
+
+        return implode("\n", $parts);
+    }
+
+    public function composeRegionalPhysicalExam(array $fields): string
+    {
+        $parts = array_filter([
+            filled($fields['exam_head_neck'] ?? null) ? 'Kepala/Leher: '.str_replace("\n", '; ', trim((string) $fields['exam_head_neck'])) : null,
+            filled($fields['exam_thorax'] ?? null) ? 'Thorax: '.str_replace("\n", '; ', trim((string) $fields['exam_thorax'])) : null,
+            filled($fields['exam_abdomen'] ?? null) ? 'Abdomen: '.str_replace("\n", '; ', trim((string) $fields['exam_abdomen'])) : null,
+            filled($fields['exam_extremities'] ?? null) ? 'Ekstremitas: '.str_replace("\n", '; ', trim((string) $fields['exam_extremities'])) : null,
+        ]);
+
+        return implode("\n", $parts);
     }
 
     protected function extractTextFromPdf(string $absolutePath): string
     {
         try {
-            $parser = new PdfParser();
+            $parser = new PdfParser;
             $pdf = $parser->parseFile($absolutePath);
 
             return trim($pdf->getText());
@@ -240,11 +619,15 @@ class OcrExtractionService
         string $pdfText
     ): array {
         $instruction = <<<'PROMPT'
-Ekstrak formulir SOAP medis dari dokumen berikut dan kembalikan HANYA JSON valid tanpa teks tambahan dengan key berikut (isi "" jika tidak tercantum, jangan mengarang):
+Ekstrak formulir SOAP atau catatan Anamnesis IPD medis dari dokumen/screenshot berikut dan kembalikan HANYA JSON valid tanpa teks tambahan dengan key berikut (isi "" jika tidak tercantum atau masih XXX, jangan mengarang; jika ada daftar checklist pemeriksaan fisik dengan tanda centang kuning/hijau ✓, utamakan item yang dicentang dan catatan tambahan di bawahnya):
 {
   "patient_name": "", "medical_record_number": "", "gender": "L atau P", "age": "",
-  "address": "", "occupation": "", "exam_date": "YYYY-MM-DD", "department": "",
-  "chief_complaint": "", "history_of_present_illness": "", "past_medical_history": "",
+  "address": "", "religion": "", "education_level": "", "occupation": "",
+  "exam_date": "YYYY-MM-DD", "department": "",
+  "chief_complaint": "", "complaint_onset": "", "complaint_location": "",
+  "complaint_quality": "", "complaint_quantity": "", "complaint_chronology": "",
+  "aggravating_factors": "", "relieving_factors": "", "associated_symptoms": "",
+  "history_of_present_illness": "", "past_medical_history": "", "hospitalization_history": "",
   "family_history": "", "medication_history": "", "allergy_history": "", "social_history": "",
   "general_condition": "", "gcs": "", "blood_pressure": "", "heart_rate": "",
   "temperature": "", "respiratory_rate": "", "oxygen_saturation": "",
@@ -260,7 +643,7 @@ PROMPT;
         $timeout = (int) config('ai_soap.ocr.timeout', 120);
 
         if ($isPdf && $pdfText !== '') {
-            $res = $this->antigravity->prompt($instruction . "\n\nTeks dokumen PDF:\n" . $pdfText, $model, null, $timeout);
+            $res = $this->antigravity->prompt($instruction."\n\nTeks dokumen PDF:\n".$pdfText, $model, null, $timeout);
 
             return [
                 'raw_text' => $pdfText,
@@ -269,7 +652,7 @@ PROMPT;
         }
 
         $res = $this->antigravity->prompt(
-            $instruction . "\n\nBaca file formulir medis di path: {$absolutePath}",
+            $instruction."\n\nBaca file formulir medis di path: {$absolutePath}",
             $model,
             dirname($absolutePath),
             $timeout
@@ -332,7 +715,7 @@ PROMPT;
                 ->post($endpoint);
 
             if (! $response->successful()) {
-                throw new \RuntimeException('Custom OCR API error: HTTP ' . $response->status());
+                throw new \RuntimeException('Custom OCR API error: HTTP '.$response->status());
             }
 
             $json = $response->json();
@@ -353,7 +736,7 @@ PROMPT;
 
             $parts = [['text' => $instruction]];
             if ($isPdf && $pdfText !== '') {
-                $parts[] = ['text' => "Teks PDF formulir:\n" . $pdfText];
+                $parts[] = ['text' => "Teks PDF formulir:\n".$pdfText];
             } else {
                 $parts[] = [
                     'inlineData' => [
@@ -369,7 +752,7 @@ PROMPT;
             ]);
 
             if (! $response->successful()) {
-                throw new \RuntimeException('Gemini Vision API error: HTTP ' . $response->status() . ' - ' . $response->body());
+                throw new \RuntimeException('Gemini Vision API error: HTTP '.$response->status().' - '.$response->body());
             }
 
             $content = (string) data_get($response->json(), 'candidates.0.content.parts.0.text', '');
@@ -387,7 +770,7 @@ PROMPT;
         if ($isPdf && $pdfText !== '') {
             $messages[] = [
                 'role' => 'user',
-                'content' => $instruction . "\n\nTeks dokumen PDF:\n" . $pdfText,
+                'content' => $instruction."\n\nTeks dokumen PDF:\n".$pdfText,
             ];
         } else {
             if ($isPdf) {
@@ -413,7 +796,7 @@ PROMPT;
             ]);
 
         if (! $response->successful()) {
-            throw new \RuntimeException('AI Vision OCR error: HTTP ' . $response->status() . ' - ' . $response->body());
+            throw new \RuntimeException('AI Vision OCR error: HTTP '.$response->status().' - '.$response->body());
         }
 
         $payload = $response->json();
@@ -467,7 +850,7 @@ PROMPT;
             'status' => 'fallback',
             'mode' => 'fallback',
             'provider' => 'simulation-fallback',
-            'raw_text' => "[Mode Simulasi Lokal untuk {$originalName} karena OCR/AI Vision API Key belum diisi]\n\n" . $sampleText,
+            'raw_text' => "[Mode Simulasi Lokal untuk {$originalName} karena OCR/AI Vision API Key belum diisi]\n\n".$sampleText,
             'fields' => $this->parseSoapText($sampleText),
             'message' => 'OCR API Key belum dikonfigurasi. Sistem menampilkan contoh hasil ekstraksi simulasi agar alur review dokter tetap dapat diuji. Harap sunting sesuai formulir asli.',
         ];
@@ -482,6 +865,19 @@ PROMPT;
 
         $decoded = json_decode($cleaned, true);
         if (is_array($decoded)) {
+            if (empty($decoded['history_of_present_illness'] ?? null)) {
+                $composedHpi = $this->composeHistoryOfPresentIllness($decoded);
+                if ($composedHpi !== '') {
+                    $decoded['history_of_present_illness'] = $composedHpi;
+                }
+            }
+            if (empty($decoded['physical_examination'] ?? null)) {
+                $composedPf = $this->composeRegionalPhysicalExam($decoded);
+                if ($composedPf !== '') {
+                    $decoded['physical_examination'] = $composedPf;
+                }
+            }
+
             return $decoded;
         }
 
@@ -494,8 +890,16 @@ PROMPT;
             return '';
         }
 
+        if (preg_match('/^(\d{1,2})[\/\-](\d{1,2})$/', trim($value), $dm)) {
+            $day = str_pad($dm[1], 2, '0', STR_PAD_LEFT);
+            $month = str_pad($dm[2], 2, '0', STR_PAD_LEFT);
+            $year = now()->format('Y');
+
+            return "{$year}-{$month}-{$day}";
+        }
+
         try {
-            return \Carbon\Carbon::parse($value)->format('Y-m-d');
+            return Carbon::parse($value)->format('Y-m-d');
         } catch (Throwable) {
             return '';
         }

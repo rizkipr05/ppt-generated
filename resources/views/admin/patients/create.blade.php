@@ -40,6 +40,14 @@
                     <input type="text" name="phone" value="{{ old('phone') }}" class="saas-input">
                 </div>
                 <div>
+                    <label class="saas-label">Agama</label>
+                    <input type="text" name="religion" value="{{ old('religion') }}" class="saas-input" placeholder="Islam / Kristen / Katolik / Hindu / Buddha / Konghucu">
+                </div>
+                <div>
+                    <label class="saas-label">Pendidikan</label>
+                    <input type="text" name="education_level" value="{{ old('education_level') }}" class="saas-input" placeholder="SD / SMP / SMA / D3 / S1">
+                </div>
+                <div>
                     <label class="saas-label">Pekerjaan</label>
                     <input type="text" name="occupation" value="{{ old('occupation') }}" class="saas-input" placeholder="Wiraswasta / IRT / Karyawan">
                 </div>

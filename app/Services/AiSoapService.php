@@ -82,7 +82,7 @@ class AiSoapService
                     ],
                     'notes' => $result['status'] === 'fallback'
                         ? 'Diproses menggunakan penyusun klinis fallback (API Key AI belum diisi).'
-                        : 'Narasi medis Morning Report disusun oleh AI (' . $result['provider'] . ' / ' . $result['model'] . ').',
+                        : 'Narasi medis Morning Report disusun oleh AI ('.$result['provider'].' / '.$result['model'].').',
                 ]);
 
                 AiProcessingLog::query()->create([
@@ -159,7 +159,7 @@ class AiSoapService
         $timeout = (int) config('ai_soap.ai.timeout', 120);
 
         $userMessage = "Berikut data klinis pasien (gunakan HANYA fakta di bawah ini):\n"
-            . json_encode($clinicalData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+            .json_encode($clinicalData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
 
         $rawContent = '';
         $promptTokens = null;
@@ -176,7 +176,7 @@ class AiSoapService
                 return $fallback;
             }
 
-            $fullPrompt = $systemPrompt . "\n\n" . $userMessage;
+            $fullPrompt = $systemPrompt."\n\n".$userMessage;
             $cliResult = $this->antigravity->prompt($fullPrompt, $model, null, $timeout);
             $rawContent = $cliResult['output'];
             $endpoint = 'antigravity-cli';
@@ -204,7 +204,7 @@ class AiSoapService
             ]);
 
             if (! $response->successful()) {
-                throw new \RuntimeException('Gemini API gagal (HTTP ' . $response->status() . '): ' . $response->body());
+                throw new \RuntimeException('Gemini API gagal (HTTP '.$response->status().'): '.$response->body());
             }
 
             $json = $response->json();
@@ -232,7 +232,7 @@ class AiSoapService
                 ]);
 
             if (! $response->successful()) {
-                throw new \RuntimeException('Anthropic API gagal (HTTP ' . $response->status() . '): ' . $response->body());
+                throw new \RuntimeException('Anthropic API gagal (HTTP '.$response->status().'): '.$response->body());
             }
 
             $json = $response->json();
@@ -256,7 +256,7 @@ class AiSoapService
                 ]);
 
             if (! $response->successful()) {
-                throw new \RuntimeException('LLM API gagal (HTTP ' . $response->status() . '): ' . $response->body());
+                throw new \RuntimeException('LLM API gagal (HTTP '.$response->status().'): '.$response->body());
             }
 
             $json = $response->json();
@@ -307,20 +307,54 @@ class AiSoapService
         $a = $data['assessment'] ?? [];
         $p = $data['planning'] ?? [];
 
-        $subjectiveText = implode("\n", [
-            '• Keluhan Utama: ' . $val($s, 'chief_complaint', 'Keluhan Utama (S)'),
-            '• Riwayat Penyakit Sekarang: ' . $val($s, 'history_of_present_illness', 'Riwayat Penyakit Sekarang (S)'),
-            '• Riwayat Penyakit Dahulu: ' . $val($s, 'past_medical_history', 'Riwayat Penyakit Dahulu (S)'),
-            '• Riwayat Pengobatan: ' . $val($s, 'medication_history', 'Riwayat Pengobatan (S)'),
-            '• Riwayat Alergi: ' . $val($s, 'allergy_history', 'Riwayat Alergi (S)'),
+        $sacredSevenParts = array_filter([
+            filled($s['complaint_onset'] ?? null) ? 'Onset: '.trim((string) $s['complaint_onset']) : null,
+            filled($s['complaint_location'] ?? null) ? 'Lokasi: '.trim((string) $s['complaint_location']) : null,
+            filled($s['complaint_quality'] ?? null) ? 'Kualitas: '.trim((string) $s['complaint_quality']) : null,
+            filled($s['complaint_quantity'] ?? null) ? 'Kuantitas: '.trim((string) $s['complaint_quantity']) : null,
+            filled($s['complaint_chronology'] ?? null) ? 'Kronologi: '.trim((string) $s['complaint_chronology']) : null,
+            filled($s['aggravating_factors'] ?? null) ? 'Faktor (+): '.trim((string) $s['aggravating_factors']) : null,
+            filled($s['relieving_factors'] ?? null) ? 'Faktor (-): '.trim((string) $s['relieving_factors']) : null,
+            filled($s['associated_symptoms'] ?? null) ? 'Gejala lainnya: '.trim((string) $s['associated_symptoms']) : null,
         ]);
+        if (empty($s['history_of_present_illness'] ?? null) && $sacredSevenParts !== []) {
+            $s['history_of_present_illness'] = implode('; ', $sacredSevenParts);
+        }
+
+        $regionalPfParts = array_filter([
+            filled($o['exam_head_neck'] ?? null) ? 'Kepala/Leher: '.str_replace("\n", ', ', trim((string) $o['exam_head_neck'])) : null,
+            filled($o['exam_thorax'] ?? null) ? 'Thorax: '.str_replace("\n", ', ', trim((string) $o['exam_thorax'])) : null,
+            filled($o['exam_abdomen'] ?? null) ? 'Abdomen: '.str_replace("\n", ', ', trim((string) $o['exam_abdomen'])) : null,
+            filled($o['exam_extremities'] ?? null) ? 'Ekstremitas: '.str_replace("\n", ', ', trim((string) $o['exam_extremities'])) : null,
+        ]);
+        if (empty($o['physical_examination'] ?? null) && $regionalPfParts !== []) {
+            $o['physical_examination'] = implode(' | ', $regionalPfParts);
+        }
+
+        $subjectiveLines = [
+            '• Keluhan Utama: '.$val($s, 'chief_complaint', 'Keluhan Utama (S)'),
+            '• Riwayat Penyakit Sekarang: '.$val($s, 'history_of_present_illness', 'Riwayat Penyakit Sekarang (S)'),
+            '• Riwayat Penyakit Dahulu: '.$val($s, 'past_medical_history', 'Riwayat Penyakit Dahulu (S)'),
+        ];
+        if (filled($s['hospitalization_history'] ?? null)) {
+            $subjectiveLines[] = '• Riwayat MRS/RMS: '.trim((string) $s['hospitalization_history']);
+        }
+        if (filled($s['family_history'] ?? null)) {
+            $subjectiveLines[] = '• Riwayat Penyakit Keluarga: '.trim((string) $s['family_history']);
+        }
+        $subjectiveLines[] = '• Riwayat Pengobatan: '.$val($s, 'medication_history', 'Riwayat Pengobatan (S)');
+        $subjectiveLines[] = '• Riwayat Alergi: '.$val($s, 'allergy_history', 'Riwayat Alergi (S)');
+        if (filled($s['social_history'] ?? null)) {
+            $subjectiveLines[] = '• Riwayat Sosial: '.trim((string) $s['social_history']);
+        }
+        $subjectiveText = implode("\n", $subjectiveLines);
 
         $vitals = array_filter([
-            filled($o['blood_pressure'] ?? null) ? 'TD ' . trim((string) $o['blood_pressure']) . ' mmHg' : null,
-            filled($o['heart_rate'] ?? null) ? 'Nadi ' . trim((string) $o['heart_rate']) . ' x/menit' : null,
-            filled($o['temperature'] ?? null) ? 'Suhu ' . trim((string) $o['temperature']) . ' °C' : null,
-            filled($o['respiratory_rate'] ?? null) ? 'RR ' . trim((string) $o['respiratory_rate']) . ' x/menit' : null,
-            filled($o['oxygen_saturation'] ?? null) ? 'SpO2 ' . trim((string) $o['oxygen_saturation']) . ' %' : null,
+            filled($o['blood_pressure'] ?? null) ? 'TD '.trim((string) $o['blood_pressure']).' mmHg' : null,
+            filled($o['heart_rate'] ?? null) ? 'Nadi '.trim((string) $o['heart_rate']).' x/menit' : null,
+            filled($o['temperature'] ?? null) ? 'Suhu '.trim((string) $o['temperature']).' °C' : null,
+            filled($o['respiratory_rate'] ?? null) ? 'RR '.trim((string) $o['respiratory_rate']).' x/menit' : null,
+            filled($o['oxygen_saturation'] ?? null) ? 'SpO2 '.trim((string) $o['oxygen_saturation']).' %' : null,
         ]);
 
         if (empty($o['blood_pressure'] ?? null)) {
@@ -344,29 +378,29 @@ class AiSoapService
             : '[Tanda vital belum terisi / perlu konfirmasi klinis]';
 
         $objectiveText = implode("\n", [
-            '• Tanda Vital: ' . $vitalsLine,
-            '• Pemeriksaan Fisik: ' . $val($o, 'physical_examination', 'Pemeriksaan Fisik (O)'),
-            '• Pemeriksaan Penunjang: ' . $val($o, 'supporting_examination', 'Pemeriksaan Penunjang (O)'),
+            '• Tanda Vital: '.$vitalsLine,
+            '• Pemeriksaan Fisik: '.$val($o, 'physical_examination', 'Pemeriksaan Fisik (O)'),
+            '• Pemeriksaan Penunjang: '.$val($o, 'supporting_examination', 'Pemeriksaan Penunjang (O)'),
         ]);
 
         $assessmentText = implode("\n", [
-            '• Diagnosis Kerja: ' . $val($a, 'diagnosis', 'Diagnosis (A)'),
-            '• Diagnosis Banding: ' . $val($a, 'differential_diagnosis', 'Diagnosis Banding (A)'),
-            '• Masalah Medis: ' . $val($a, 'medical_problems', 'Masalah Medis (A)'),
+            '• Diagnosis Kerja: '.$val($a, 'diagnosis', 'Diagnosis (A)'),
+            '• Diagnosis Banding: '.$val($a, 'differential_diagnosis', 'Diagnosis Banding (A)'),
+            '• Masalah Medis: '.$val($a, 'medical_problems', 'Masalah Medis (A)'),
         ]);
 
         $planningText = implode("\n", [
-            '• Rencana Pemeriksaan: ' . $val($p, 'diagnostic_plan', 'Rencana Pemeriksaan (P)'),
-            '• Terapi & Tatalaksana: ' . $val($p, 'therapy', 'Terapi (P)'),
-            '• Pengobatan: ' . $val($p, 'medication_plan', 'Pengobatan (P)'),
-            '• Edukasi: ' . $val($p, 'education', 'Edukasi (P)'),
-            '• Rencana Tindak Lanjut: ' . $val($p, 'follow_up_plan', 'Rencana Tindak Lanjut (P)'),
+            '• Rencana Pemeriksaan: '.$val($p, 'diagnostic_plan', 'Rencana Pemeriksaan (P)'),
+            '• Terapi & Tatalaksana: '.$val($p, 'therapy', 'Terapi (P)'),
+            '• Pengobatan: '.$val($p, 'medication_plan', 'Pengobatan (P)'),
+            '• Edukasi: '.$val($p, 'education', 'Edukasi (P)'),
+            '• Rencana Tindak Lanjut: '.$val($p, 'follow_up_plan', 'Rencana Tindak Lanjut (P)'),
         ]);
 
         $patientName = $patient['full_name'] ?? 'Pasien';
         $mrn = $patient['medical_record_number'] ?? '-';
         $gender = $patient['gender_label'] ?? ($patient['gender'] ?? '-');
-        $age = isset($patient['age']) && $patient['age'] !== '' ? $patient['age'] . ' tahun' : 'usia belum tercatat';
+        $age = isset($patient['age']) && $patient['age'] !== '' ? $patient['age'].' tahun' : 'usia belum tercatat';
         $dept = $data['department'] ?? '-';
         $examDate = $data['exam_date'] ?? '-';
         $doctorName = $data['doctor_name'] ?? 'Dokter Penanggung Jawab';
@@ -383,22 +417,22 @@ class AiSoapService
             '',
             '1. ANAMNESIS (SUBJECTIVE)',
             $complaint !== ''
-                ? "Pasien datang dengan keluhan utama: {$complaint}." . ($hpi !== '' ? " {$hpi}" : '')
+                ? "Pasien datang dengan keluhan utama: {$complaint}.".($hpi !== '' ? " {$hpi}" : '')
                 : '[Keluhan utama belum terisi / perlu konfirmasi klinis].',
             '',
             '2. PEMERIKSAAN KLINIS (OBJECTIVE)',
             "Tanda vital tercatat: {$vitalsLine}.",
-            'Pemeriksaan fisik: ' . (($o['physical_examination'] ?? '') ?: '[Belum terisi / perlu konfirmasi klinis]') . '.',
-            'Pemeriksaan penunjang: ' . (($o['supporting_examination'] ?? '') ?: '[Belum terisi / perlu konfirmasi klinis]') . '.',
+            'Pemeriksaan fisik: '.(($o['physical_examination'] ?? '') ?: '[Belum terisi / perlu konfirmasi klinis]').'.',
+            'Pemeriksaan penunjang: '.(($o['supporting_examination'] ?? '') ?: '[Belum terisi / perlu konfirmasi klinis]').'.',
             '',
             '3. PENILAIAN KLINIS (ASSESSMENT)',
-            'Diagnosis: ' . ($diagnosis !== '' ? $diagnosis : '[Belum terisi / perlu konfirmasi klinis]') . '.',
-            filled($a['differential_diagnosis'] ?? null) ? 'Diagnosis banding: ' . $a['differential_diagnosis'] . '.' : '',
+            'Diagnosis: '.($diagnosis !== '' ? $diagnosis : '[Belum terisi / perlu konfirmasi klinis]').'.',
+            filled($a['differential_diagnosis'] ?? null) ? 'Diagnosis banding: '.$a['differential_diagnosis'].'.' : '',
             '',
             '4. RENCANA TATALAKSANA (PLANNING)',
-            'Terapi: ' . ($therapy !== '' ? $therapy : '[Belum terisi / perlu konfirmasi klinis]') . '.',
+            'Terapi: '.($therapy !== '' ? $therapy : '[Belum terisi / perlu konfirmasi klinis]').'.',
             $meds !== '' ? "Pengobatan: {$meds}." : '',
-            filled($p['follow_up_plan'] ?? null) ? 'Tindak lanjut: ' . $p['follow_up_plan'] . '.' : '',
+            filled($p['follow_up_plan'] ?? null) ? 'Tindak lanjut: '.$p['follow_up_plan'].'.' : '',
         ];
 
         $narrative = implode("\n", array_values(array_filter($narrativeParts, static fn ($line) => $line !== null && $line !== false)));
@@ -454,18 +488,19 @@ class AiSoapService
             'lab_urine_impression' => '-',
             'ekg_findings' => trim((string) ($o['ekg_findings'] ?? '')) ?: '-',
             'cxr_findings' => trim((string) ($o['cxr_findings'] ?? '')) ?: '-',
-            'problem_id_subjective_1' => 'KU: ' . (($s['chief_complaint'] ?? '') ?: '-') . "\nRPS:\n" . (($s['history_of_present_illness'] ?? '') ?: '-'),
-            'problem_id_objective_1' => 'KU: ' . (($o['general_condition'] ?? '') ?: '-') . "\nGCS: " . (($o['gcs'] ?? '') ?: '-') . "\nTTV: {$vitalsLine}",
+            'problem_id_subjective_1' => 'KU: '.(($s['chief_complaint'] ?? '') ?: '-')."\nRPS:\n".(($s['history_of_present_illness'] ?? '') ?: '-'),
+            'problem_id_objective_1' => 'KU: '.(($o['general_condition'] ?? '') ?: '-')."\nGCS: ".(($o['gcs'] ?? '') ?: '-')."\nTTV: {$vitalsLine}",
             'temporary_problem_list' => trim((string) ($a['temporary_problem_list'] ?? $a['medical_problems'] ?? '')) ?: '-',
             'permanent_problem_list' => trim((string) ($a['permanent_problem_list'] ?? $a['diagnosis'] ?? '')) ?: '-',
-            'problem_id_subjective_2' => 'RPD: ' . (($s['past_medical_history'] ?? '') ?: '-')
-                . "\nRPK: " . (($s['family_history'] ?? '') ?: '-')
-                . "\nRPO: " . (($s['medication_history'] ?? '') ?: '-')
-                . "\nR. Alergi: " . (($s['allergy_history'] ?? '') ?: '-')
-                . "\nR. Sosial: " . (($s['social_history'] ?? '') ?: '-'),
-            'problem_id_objective_2' => "Lab Darah: " . ($o['lab_blood'] ?? '-')
-                . "\nLab Urine: " . ($o['lab_urine'] ?? '-')
-                . "\nCXR: " . ($o['cxr_findings'] ?? '-'),
+            'problem_id_subjective_2' => 'RPD: '.(($s['past_medical_history'] ?? '') ?: '-')
+                .(filled($s['hospitalization_history'] ?? null) ? "\nRiwayat MRS: ".trim((string) $s['hospitalization_history']) : '')
+                ."\nRPK: ".(($s['family_history'] ?? '') ?: '-')
+                ."\nRPO: ".(($s['medication_history'] ?? '') ?: '-')
+                ."\nR. Alergi: ".(($s['allergy_history'] ?? '') ?: '-')
+                ."\nR. Sosial: ".(($s['social_history'] ?? '') ?: '-'),
+            'problem_id_objective_2' => 'Lab Darah: '.($o['lab_blood'] ?? '-')
+                ."\nLab Urine: ".($o['lab_urine'] ?? '-')
+                ."\nCXR: ".($o['cxr_findings'] ?? '-'),
             'temporary_problem_list_2' => '',
             'permanent_problem_list_2' => '',
             'dx_primary' => [
@@ -533,7 +568,7 @@ class AiSoapService
                 return [
                     'ok' => false,
                     'mode' => 'error',
-                    'message' => 'Antigravity AI gagal: ' . $e->getMessage(),
+                    'message' => 'Antigravity AI gagal: '.$e->getMessage(),
                 ];
             }
         }
@@ -575,7 +610,7 @@ class AiSoapService
             return [
                 'ok' => false,
                 'mode' => 'error',
-                'message' => 'Koneksi gagal: ' . $e->getMessage(),
+                'message' => 'Koneksi gagal: '.$e->getMessage(),
             ];
         }
     }
@@ -598,13 +633,24 @@ class AiSoapService
                 'gender_label' => $patient?->gender_label,
                 'age' => $patient?->computed_age,
                 'address' => $patient?->address,
+                'religion' => $patient?->religion,
+                'education_level' => $patient?->education_level,
                 'occupation' => $patient?->occupation,
             ],
             'subjective' => [
                 'anamnesis_type' => $detail->anamnesis_type,
                 'chief_complaint' => $detail->chief_complaint,
+                'complaint_onset' => $detail->complaint_onset,
+                'complaint_location' => $detail->complaint_location,
+                'complaint_quality' => $detail->complaint_quality,
+                'complaint_quantity' => $detail->complaint_quantity,
+                'complaint_chronology' => $detail->complaint_chronology,
+                'aggravating_factors' => $detail->aggravating_factors,
+                'relieving_factors' => $detail->relieving_factors,
+                'associated_symptoms' => $detail->associated_symptoms,
                 'history_of_present_illness' => $detail->history_of_present_illness,
                 'past_medical_history' => $detail->past_medical_history,
+                'hospitalization_history' => $detail->hospitalization_history,
                 'family_history' => $detail->family_history,
                 'medication_history' => $detail->medication_history,
                 'allergy_history' => $detail->allergy_history,

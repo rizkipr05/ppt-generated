@@ -56,7 +56,7 @@
         </div>
 
         {{-- Expand Button (Desktop Collapsed State) --}}
-        <div :class="sidebarCollapsed ? 'lg:block' : 'lg:hidden'" class="hidden px-3 pt-3">
+        <div x-show="sidebarCollapsed" x-cloak class="hidden lg:block px-3 pt-3">
             <button type="button" @click="sidebarCollapsed = false"
                     class="w-full flex items-center justify-center py-2.5 rounded-[10px] text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 border border-[#E2E8F0] bg-slate-50/70 transition-colors cursor-pointer"
                     title="Perluas Sidebar">
@@ -134,8 +134,14 @@
         <header class="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur border-b border-[#E2E8F0] px-4 sm:px-6 lg:px-8 flex items-center justify-between">
             <div class="flex items-center gap-3 min-w-0">
                 <button type="button" @click="sidebarOpen = true"
-                        class="lg:hidden p-2 rounded-lg border border-[#E2E8F0] text-slate-600 hover:bg-slate-50">
+                        class="lg:hidden p-2 rounded-lg border border-[#E2E8F0] text-slate-600 hover:bg-slate-50 cursor-pointer"
+                        title="Buka Menu">
                     <i data-lucide="menu" class="w-5 h-5"></i>
+                </button>
+                <button type="button" x-show="sidebarCollapsed" x-cloak @click="sidebarCollapsed = false"
+                        class="hidden lg:inline-flex items-center gap-1.5 p-2 rounded-lg border border-[#E2E8F0] text-slate-600 hover:text-[#2563EB] hover:bg-blue-50 transition-colors cursor-pointer"
+                        title="Buka Kembali Sidebar">
+                    <i data-lucide="panel-left-open" class="w-4 h-4"></i>
                 </button>
                 <div class="min-w-0">
                     <h1 class="text-base sm:text-lg font-bold text-[#1E293B] truncate">{{ $title }}</h1>

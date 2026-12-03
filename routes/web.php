@@ -82,6 +82,7 @@ Route::middleware(['auth', 'active'])->group(function (): void {
 
         Route::get('/soap', [DoctorSoapController::class, 'index'])->name('soap.index');
         Route::get('/soap/create', [DoctorSoapController::class, 'create'])->name('soap.create');
+        Route::post('/soap/parse-notes', [DoctorSoapController::class, 'parseNotes'])->name('soap.parse-notes');
         Route::post('/soap/extract-ocr', [DoctorSoapController::class, 'extractOcr'])->name('soap.extract-ocr');
         Route::post('/soap/upload-generate', [DoctorSoapController::class, 'storeFromOcr'])->name('soap.upload-generate');
         Route::post('/soap', [DoctorSoapController::class, 'store'])->name('soap.store');

@@ -72,8 +72,9 @@ document.addEventListener('submit', (event) => {
     }
 });
 
+window.refreshLucideIcons();
+Alpine.start();
+
 document.addEventListener('DOMContentLoaded', () => {
     window.refreshLucideIcons();
 });
-
-Alpine.start();

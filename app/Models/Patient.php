@@ -20,6 +20,8 @@ class Patient extends Model
         'age',
         'phone',
         'address',
+        'religion',
+        'education_level',
         'occupation',
         'blood_type',
         'allergies_note',

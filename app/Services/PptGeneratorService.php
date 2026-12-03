@@ -18,9 +18,13 @@ use ZipArchive;
 class PptGeneratorService
 {
     protected const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+
     protected const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
     protected const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main';
+
     protected const NS_REL = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
     protected const NS_CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 
     public function __construct(
@@ -104,7 +108,7 @@ class PptGeneratorService
             $safeMrn,
             now()->format('YmdHis')
         );
-        $relativeExportPath = 'ppt_exports/' . $fileName;
+        $relativeExportPath = 'ppt_exports/'.$fileName;
         $absoluteExportPath = Storage::disk('local')->path($relativeExportPath);
 
         $result = $this->generateFromData($templateAbsPath, $absoluteExportPath, $placeholders, $imagePaths);
@@ -229,7 +233,7 @@ class PptGeneratorService
         )));
 
         $defaultPdx = $orDash($detail?->diagnostic_plan);
-        $defaultPtx = $orDash(trim(($detail?->therapy ?? '') . "\n" . ($detail?->medication_plan ?? '')));
+        $defaultPtx = $orDash(trim(($detail?->therapy ?? '')."\n".($detail?->medication_plan ?? '')));
         $defaultPmx = $orDash($detail?->monitoring_plan ?: $detail?->follow_up_plan);
         $defaultEdu = $orDash($detail?->education);
 
@@ -244,15 +248,29 @@ class PptGeneratorService
             'patient_name' => $orDash($patient?->full_name),
             'mrn' => $orDash($patient?->medical_record_number),
             'gender' => $orDash($patient?->gender_label),
-            'age' => $patient?->computed_age !== null ? $patient->computed_age . ' tahun' : '-',
+            'age' => $patient?->computed_age !== null ? $patient->computed_age.' tahun' : '-',
             'patient_address' => $orDash($patient?->address),
+            'patient_religion' => $orDash($patient?->religion),
+            'patient_education' => $orDash($patient?->education_level),
             'patient_occupation' => $orDash($patient?->occupation),
 
             'anamnesis_type' => $orDash($detail?->anamnesis_type ?: 'Autoanamnesis'),
             'subjective_summary' => $orDash($detail?->ai_subjective ?: $detail?->chief_complaint),
             'chief_complaint' => $orDash($detail?->chief_complaint),
+            'complaint_onset' => $orDash($detail?->complaint_onset),
+            'complaint_location' => $orDash($detail?->complaint_location),
+            'complaint_quality' => $orDash($detail?->complaint_quality),
+            'complaint_quantity' => $orDash($detail?->complaint_quantity),
+            'complaint_chronology' => $orDash($detail?->complaint_chronology),
+            'aggravating_factors' => $orDash($detail?->aggravating_factors),
+            'relieving_factors' => $orDash($detail?->relieving_factors),
+            'associated_symptoms' => $orDash($detail?->associated_symptoms),
             'hpi' => $orDash($detail?->history_of_present_illness),
-            'pmh' => $orDash($detail?->past_medical_history),
+            'pmh' => $orDash(trim(implode("\n", array_filter([
+                $detail?->past_medical_history,
+                filled($detail?->hospitalization_history) ? 'Riwayat MRS: '.$detail->hospitalization_history : null,
+            ])))),
+            'hospitalization_history' => $orDash($detail?->hospitalization_history),
             'family_history' => $orDash($detail?->family_history),
             'medications' => $orDash($detail?->medication_history),
             'allergies' => $orDash($detail?->allergy_history),
@@ -342,7 +360,7 @@ class PptGeneratorService
             throw new \RuntimeException('File template PPTX tidak ditemukan.');
         }
 
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
         if ($zip->open($pptxPath) !== true) {
             throw new \RuntimeException('File bukan arsip PPTX (ZIP) yang valid.');
         }
@@ -372,7 +390,7 @@ class PptGeneratorService
             mkdir($outDir, 0755, true);
         }
 
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
         if ($zip->open($outputPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             throw new \RuntimeException("Gagal menulis arsip PPTX ke {$outputPath}");
         }
@@ -424,7 +442,7 @@ class PptGeneratorService
             $overflowKey = null;
             foreach ($overflowCandidates as $candidate) {
                 if (
-                    str_contains($xml, '{{' . $candidate . '}}')
+                    str_contains($xml, '{{'.$candidate.'}}')
                     && isset($placeholders[$candidate])
                     && $this->needsOverflowSplit((string) $placeholders[$candidate])
                 ) {
@@ -486,7 +504,7 @@ class PptGeneratorService
                 $targetShape = null;
                 foreach ($xpath->query('//p:cSld/p:spTree/p:sp') as $sp) {
                     $cNvPr = $xpath->query('./p:nvSpPr/p:cNvPr', $sp)->item(0);
-                    if ($cNvPr instanceof DOMElement && $cNvPr->getAttribute('name') === 'ImageSlot_' . $slotKey) {
+                    if ($cNvPr instanceof DOMElement && $cNvPr->getAttribute('name') === 'ImageSlot_'.$slotKey) {
                         $targetShape = $sp;
                         break;
                     }
@@ -504,15 +522,15 @@ class PptGeneratorService
                 $boxH = $extNode instanceof DOMElement ? (int) $extNode->getAttribute('cy') : 4800000;
 
                 $ext = strtolower(pathinfo($imgInfo['path'], PATHINFO_EXTENSION) ?: 'png');
-                $mediaName = 'soap_attachment_' . uniqid() . '.' . $ext;
-                $entries['ppt/media/' . $mediaName] = (string) file_get_contents($imgInfo['path']);
+                $mediaName = 'soap_attachment_'.uniqid().'.'.$ext;
+                $entries['ppt/media/'.$mediaName] = (string) file_get_contents($imgInfo['path']);
                 $this->ensureContentTypeExtension($entries, $ext);
 
-                $rId = 'rId' . $nextRIdNum++;
+                $rId = 'rId'.$nextRIdNum++;
                 $relEl = $relsDom->createElementNS(self::NS_REL, 'Relationship');
                 $relEl->setAttribute('Id', $rId);
                 $relEl->setAttribute('Type', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image');
-                $relEl->setAttribute('Target', '../media/' . $mediaName);
+                $relEl->setAttribute('Target', '../media/'.$mediaName);
                 $relsDom->documentElement->appendChild($relEl);
 
                 [$wPx, $hPx] = @getimagesize($imgInfo['path']) ?: [800, 600];
@@ -553,66 +571,66 @@ class PptGeneratorService
 
         $slidesData = [
             [
-                'title' => ($placeholders['hospital_name'] ?? 'RUMAH SAKIT') . ' — ' . ($placeholders['report_title'] ?? 'MORNING REPORT'),
+                'title' => ($placeholders['hospital_name'] ?? 'RUMAH SAKIT').' — '.($placeholders['report_title'] ?? 'MORNING REPORT'),
                 'body' => implode("\n", [
-                    'Departemen / Unit: ' . ($placeholders['department'] ?? '-'),
-                    'Pasien: ' . ($placeholders['patient_name'] ?? '-') . ' (No. RM: ' . ($placeholders['mrn'] ?? '-') . ')',
-                    'Dokter Penanggung Jawab: ' . ($placeholders['doctor_name'] ?? '-'),
-                    'Tanggal Pemeriksaan: ' . ($placeholders['exam_date'] ?? '-'),
+                    'Departemen / Unit: '.($placeholders['department'] ?? '-'),
+                    'Pasien: '.($placeholders['patient_name'] ?? '-').' (No. RM: '.($placeholders['mrn'] ?? '-').')',
+                    'Dokter Penanggung Jawab: '.($placeholders['doctor_name'] ?? '-'),
+                    'Tanggal Pemeriksaan: '.($placeholders['exam_date'] ?? '-'),
                 ]),
             ],
             [
                 'title' => 'Identitas Pasien',
                 'body' => implode("\n", [
-                    'Nama: ' . ($placeholders['patient_name'] ?? '-'),
-                    'Usia: ' . ($placeholders['age'] ?? '-'),
-                    'Alamat: ' . ($placeholders['patient_address'] ?? '-'),
-                    'Pekerjaan: ' . ($placeholders['patient_occupation'] ?? '-'),
-                    'RM: ' . ($placeholders['mrn'] ?? '-'),
-                    'Tanggal MRS: ' . ($placeholders['exam_date'] ?? '-'),
-                    'Ruangan: ' . ($placeholders['department'] ?? '-'),
+                    'Nama: '.($placeholders['patient_name'] ?? '-'),
+                    'Usia: '.($placeholders['age'] ?? '-'),
+                    'Alamat: '.($placeholders['patient_address'] ?? '-'),
+                    'Pekerjaan: '.($placeholders['patient_occupation'] ?? '-'),
+                    'RM: '.($placeholders['mrn'] ?? '-'),
+                    'Tanggal MRS: '.($placeholders['exam_date'] ?? '-'),
+                    'Ruangan: '.($placeholders['department'] ?? '-'),
                 ]),
             ],
             [
                 'title' => 'Subjektif - Anamnesis',
                 'body' => implode("\n", [
-                    'Keluhan Utama: ' . ($placeholders['chief_complaint'] ?? '-'),
-                    'Riwayat Penyakit Sekarang: ' . ($placeholders['hpi'] ?? '-'),
-                    'Riwayat Penyakit Dahulu: ' . ($placeholders['pmh'] ?? '-'),
-                    'Riwayat Pengobatan: ' . ($placeholders['medications'] ?? '-'),
-                    'Riwayat Alergi: ' . ($placeholders['allergies'] ?? '-'),
+                    'Keluhan Utama: '.($placeholders['chief_complaint'] ?? '-'),
+                    'Riwayat Penyakit Sekarang: '.($placeholders['hpi'] ?? '-'),
+                    'Riwayat Penyakit Dahulu: '.($placeholders['pmh'] ?? '-'),
+                    'Riwayat Pengobatan: '.($placeholders['medications'] ?? '-'),
+                    'Riwayat Alergi: '.($placeholders['allergies'] ?? '-'),
                 ]),
             ],
             [
                 'title' => 'Objektif - Pemeriksaan Fisik & TTV',
-                'body' => "Keadaan Umum: " . ($placeholders['general_condition'] ?? '-') . " | GCS: " . ($placeholders['gcs'] ?? '-')
-                    . "\nTanda Vital:\n" . ($placeholders['vital_signs'] ?? '-')
-                    . "\n\nPemeriksaan Fisik:\n" . ($placeholders['physical_exam'] ?? '-'),
+                'body' => 'Keadaan Umum: '.($placeholders['general_condition'] ?? '-').' | GCS: '.($placeholders['gcs'] ?? '-')
+                    ."\nTanda Vital:\n".($placeholders['vital_signs'] ?? '-')
+                    ."\n\nPemeriksaan Fisik:\n".($placeholders['physical_exam'] ?? '-'),
             ],
             [
                 'title' => 'Pemeriksaan Penunjang',
                 'body' => implode("\n\n", array_filter([
-                    'Lab Darah: ' . ($placeholders['lab_blood_summary'] ?? '-'),
-                    'Urinalisa: ' . ($placeholders['lab_urine_summary'] ?? '-'),
-                    'EKG: ' . ($placeholders['ekg_findings'] ?? '-'),
-                    'CXR: ' . ($placeholders['cxr_findings'] ?? '-'),
+                    'Lab Darah: '.($placeholders['lab_blood_summary'] ?? '-'),
+                    'Urinalisa: '.($placeholders['lab_urine_summary'] ?? '-'),
+                    'EKG: '.($placeholders['ekg_findings'] ?? '-'),
+                    'CXR: '.($placeholders['cxr_findings'] ?? '-'),
                 ])),
             ],
             [
                 'title' => 'Assessment / Diagnosis',
                 'body' => implode("\n\n", [
-                    'Diagnosis Utama: ' . ($placeholders['dx_primary_name'] ?? '-'),
-                    'Diagnosis Sekunder: ' . ($placeholders['dx_secondary_1_name'] ?? '-'),
-                    'Diagnosis Komplikasi: ' . ($placeholders['dx_complication_name'] ?? '-'),
+                    'Diagnosis Utama: '.($placeholders['dx_primary_name'] ?? '-'),
+                    'Diagnosis Sekunder: '.($placeholders['dx_secondary_1_name'] ?? '-'),
+                    'Diagnosis Komplikasi: '.($placeholders['dx_complication_name'] ?? '-'),
                 ]),
             ],
             [
                 'title' => 'Planning / Tatalaksana',
                 'body' => implode("\n", [
-                    'Diagnosis (Pdx): ' . ($placeholders['diagnostic_plan'] ?? '-'),
-                    'Terapi (Ptx): ' . ($placeholders['therapy'] ?? '-'),
-                    'Monitoring (Pmx): ' . ($placeholders['dx_primary_pmx'] ?? '-'),
-                    'Edukasi: ' . ($placeholders['education'] ?? '-'),
+                    'Diagnosis (Pdx): '.($placeholders['diagnostic_plan'] ?? '-'),
+                    'Terapi (Ptx): '.($placeholders['therapy'] ?? '-'),
+                    'Monitoring (Pmx): '.($placeholders['dx_primary_pmx'] ?? '-'),
+                    'Edukasi: '.($placeholders['education'] ?? '-'),
                 ]),
             ],
             [
@@ -626,7 +644,7 @@ class PptGeneratorService
             $chunks = $this->splitTextIntoSlideChunks($item['body'], 850, 14);
             foreach ($chunks as $idx => $chunk) {
                 $expandedSlides[] = [
-                    'title' => $idx === 0 ? $item['title'] : $item['title'] . " (Lanjutan {$idx})",
+                    'title' => $idx === 0 ? $item['title'] : $item['title']." (Lanjutan {$idx})",
                     'body' => $chunk,
                 ];
             }
@@ -673,7 +691,7 @@ class PptGeneratorService
             $nextRIdNum = $this->nextRelationshipNumber($relsDom);
             $nextShapeId = $this->nextShapeId($xpath);
 
-            $title = 'LAMPIRAN GAMBAR KLINIS' . ($pageIdx > 0 ? ' (Lanjutan ' . $pageIdx . ')' : '');
+            $title = 'LAMPIRAN GAMBAR KLINIS'.($pageIdx > 0 ? ' (Lanjutan '.$pageIdx.')' : '');
             $this->appendTitleShape($dom, $spTree, $nextShapeId++, $title);
 
             $count = count($group);
@@ -684,15 +702,15 @@ class PptGeneratorService
 
             foreach ($group as $i => $imgInfo) {
                 $ext = strtolower(pathinfo($imgInfo['path'], PATHINFO_EXTENSION) ?: 'png');
-                $mediaName = 'soap_attachment_' . uniqid() . '.' . $ext;
-                $entries['ppt/media/' . $mediaName] = (string) file_get_contents($imgInfo['path']);
+                $mediaName = 'soap_attachment_'.uniqid().'.'.$ext;
+                $entries['ppt/media/'.$mediaName] = (string) file_get_contents($imgInfo['path']);
                 $this->ensureContentTypeExtension($entries, $ext);
 
-                $rId = 'rId' . $nextRIdNum++;
+                $rId = 'rId'.$nextRIdNum++;
                 $relEl = $relsDom->createElementNS(self::NS_REL, 'Relationship');
                 $relEl->setAttribute('Id', $rId);
                 $relEl->setAttribute('Type', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image');
-                $relEl->setAttribute('Target', '../media/' . $mediaName);
+                $relEl->setAttribute('Target', '../media/'.$mediaName);
                 $relsRoot->appendChild($relEl);
 
                 [$wPx, $hPx] = @getimagesize($imgInfo['path']) ?: [800, 600];
@@ -724,7 +742,7 @@ class PptGeneratorService
                 $cNvPr = $xpath->query('./p:nvSpPr/p:cNvPr', $sp)->item(0);
                 if ($cNvPr instanceof DOMElement && str_contains(strtolower($cNvPr->getAttribute('name')), 'title')) {
                     foreach ($xpath->query('.//a:t', $sp) as $tNode) {
-                        $tNode->nodeValue = $tNode->nodeValue . $titleSuffix;
+                        $tNode->nodeValue = $tNode->nodeValue.$titleSuffix;
                         break;
                     }
                 }
@@ -918,7 +936,7 @@ class PptGeneratorService
             if ($rId !== '' && isset($relMap[$rId])) {
                 $target = ltrim($relMap[$rId], '/');
                 if (! str_starts_with($target, 'ppt/')) {
-                    $target = 'ppt/' . $target;
+                    $target = 'ppt/'.$target;
                 }
                 $paths[] = $target;
             }
@@ -942,7 +960,7 @@ class PptGeneratorService
         $entries[$newRelsPath] = $relsXml ?: $this->minimalSlideLayoutRels($entries);
 
         $presRelsDom = $this->loadXml($entries['ppt/_rels/presentation.xml.rels']);
-        $nextRId = 'rId' . $this->nextRelationshipNumber($presRelsDom);
+        $nextRId = 'rId'.$this->nextRelationshipNumber($presRelsDom);
         $relEl = $presRelsDom->createElementNS(self::NS_REL, 'Relationship');
         $relEl->setAttribute('Id', $nextRId);
         $relEl->setAttribute('Type', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide');
@@ -1326,21 +1344,21 @@ class PptGeneratorService
         if (! isset($entries['ppt/slideLayouts/slideLayout1.xml'])) {
             foreach (array_keys($entries) as $name) {
                 if (preg_match('#^ppt/slideLayouts/slideLayout\d+\.xml$#', $name)) {
-                    $target = '../slideLayouts/' . basename($name);
+                    $target = '../slideLayouts/'.basename($name);
                     break;
                 }
             }
         }
 
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="' . $target . '"/>'
-            . '</Relationships>';
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            .'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="'.$target.'"/>'
+            .'</Relationships>';
     }
 
     protected function slideRelsPath(string $slidePath): string
     {
-        return dirname($slidePath) . '/_rels/' . basename($slidePath) . '.rels';
+        return dirname($slidePath).'/_rels/'.basename($slidePath).'.rels';
     }
 
     protected function nextAvailableSlideNumber(array $entries): int
@@ -1421,7 +1439,7 @@ class PptGeneratorService
             $mediaMap = $this->slideImageDataUriMap($entries, $slidePath);
 
             $bgNode = $xpath->query('//p:cSld/p:bg//a:srgbClr')->item(0);
-            $slideBg = $bgNode instanceof DOMElement ? ('#' . $bgNode->getAttribute('val')) : '#FFFFFF';
+            $slideBg = $bgNode instanceof DOMElement ? ('#'.$bgNode->getAttribute('val')) : '#FFFFFF';
 
             $elements = [];
             $label = null;
@@ -1460,7 +1478,7 @@ class PptGeneratorService
 
             $slides[] = [
                 'number' => $index + 1,
-                'label' => $label ?: ('Slide ' . ($index + 1)),
+                'label' => $label ?: ('Slide '.($index + 1)),
                 'bg' => $slideBg,
                 'elements' => $elements,
             ];
@@ -1492,7 +1510,7 @@ class PptGeneratorService
 
             $target = $rel->getAttribute('Target');
             $resolved = str_starts_with($target, '../')
-                ? 'ppt/' . ltrim(substr($target, 3), '/')
+                ? 'ppt/'.ltrim(substr($target, 3), '/')
                 : ltrim($target, '/');
 
             if (! isset($entries[$resolved])) {
@@ -1500,8 +1518,8 @@ class PptGeneratorService
             }
 
             $ext = strtolower(pathinfo($resolved, PATHINFO_EXTENSION) ?: 'png');
-            $mime = $ext === 'jpg' ? 'image/jpeg' : ('image/' . $ext);
-            $map[$rel->getAttribute('Id')] = 'data:' . $mime . ';base64,' . base64_encode($entries[$resolved]);
+            $mime = $ext === 'jpg' ? 'image/jpeg' : ('image/'.$ext);
+            $map[$rel->getAttribute('Id')] = 'data:'.$mime.';base64,'.base64_encode($entries[$resolved]);
         }
 
         return $map;
@@ -1521,10 +1539,10 @@ class PptGeneratorService
         $h = (int) $ext->getAttribute('cy');
 
         $bgNode = $xpath->query('./p:spPr/a:solidFill/a:srgbClr', $sp)->item(0);
-        $bg = $bgNode instanceof DOMElement ? ('#' . $bgNode->getAttribute('val')) : null;
+        $bg = $bgNode instanceof DOMElement ? ('#'.$bgNode->getAttribute('val')) : null;
 
         $lnNode = $xpath->query('./p:spPr/a:ln/a:solidFill/a:srgbClr', $sp)->item(0);
-        $border = $lnNode instanceof DOMElement ? ('#' . $lnNode->getAttribute('val')) : null;
+        $border = $lnNode instanceof DOMElement ? ('#'.$lnNode->getAttribute('val')) : null;
 
         $paragraphs = $this->extractPreviewParagraphs($xpath, $sp);
         if ($paragraphs === [] && $bg === null && $border === null) {
@@ -1581,7 +1599,7 @@ class PptGeneratorService
                 }
 
                 $fillNode = $xpath->query('./a:tcPr/a:solidFill/a:srgbClr', $tc)->item(0);
-                $cellBg = $fillNode instanceof DOMElement ? ('#' . $fillNode->getAttribute('val')) : '#FFFFFF';
+                $cellBg = $fillNode instanceof DOMElement ? ('#'.$fillNode->getAttribute('val')) : '#FFFFFF';
 
                 $rowCells[] = [
                     'colspan' => max(1, (int) ($tc->getAttribute('gridSpan') ?: 1)),
@@ -1656,7 +1674,7 @@ class PptGeneratorService
                 'italic' => $rPr instanceof DOMElement && $rPr->getAttribute('i') === '1',
                 'align' => $pPr instanceof DOMElement ? ($pPr->getAttribute('algn') ?: 'l') : 'l',
                 'size_pt' => $szRaw > 0 ? round($szRaw / 100, 1) : 14,
-                'color' => $clrNode instanceof DOMElement ? ('#' . $clrNode->getAttribute('val')) : '#000000',
+                'color' => $clrNode instanceof DOMElement ? ('#'.$clrNode->getAttribute('val')) : '#000000',
             ];
         }
 
@@ -1731,23 +1749,23 @@ class PptGeneratorService
             'dx_primary_edu' => "• Edukasi kepatuhan obat dan nutrisi\n• Edukasi kontrol diabetes",
             'dx_secondary_1_name' => 'ISK',
             'dx_secondary_1_pdx' => "• Kultur urin\n• Urinalisis\n• DL",
-            'dx_secondary_1_ptx' => "• IV Levofloxacin 1x750 mg",
+            'dx_secondary_1_ptx' => '• IV Levofloxacin 1x750 mg',
             'dx_secondary_1_pmx' => "• Status hidrasi pasien\n• Urinalisis",
             'dx_secondary_1_edu' => "• Menjaga hygiene genitalia eksterna\n• Konsumsi air cukup",
             'dx_secondary_2_name' => 'Hipokalemia',
             'dx_secondary_2_pdx' => "• EKG serial\n• SE serial",
             'dx_secondary_2_ptx' => "• IV RL 1000cc/24 jam + KCl 25 mEq\n• KSR 3x1 tab",
             'dx_secondary_2_pmx' => "• TTV & status hidrasi\n• Evaluasi respon koreksi kalium",
-            'dx_secondary_2_edu' => "• Kepatuhan pengobatan",
+            'dx_secondary_2_edu' => '• Kepatuhan pengobatan',
             'dx_secondary_3_name' => 'Hiponatremia',
-            'dx_secondary_3_pdx' => "• SE serial",
-            'dx_secondary_3_ptx' => "• Kapsul garam 6 gram/hari",
+            'dx_secondary_3_pdx' => '• SE serial',
+            'dx_secondary_3_ptx' => '• Kapsul garam 6 gram/hari',
             'dx_secondary_3_pmx' => "• Status hidrasi\n• Kesadaran & gejala neurologis",
-            'dx_secondary_3_edu' => "• Kepatuhan pengobatan",
+            'dx_secondary_3_edu' => '• Kepatuhan pengobatan',
             'dx_complication_name' => 'Tinea corporis',
             'dx_complication_pdx' => "• Pemeriksaan KOH 10-20%\n• Kultur Jamur",
             'dx_complication_ptx' => "• Konsultasi dermatologi\n• Ketoconazole 2% cream",
-            'dx_complication_pmx' => "• Keluhan pasien",
+            'dx_complication_pmx' => '• Keluhan pasien',
             'dx_complication_edu' => "• Hygiene pasien\n• Menjaga area kulit tetap kering",
             'morning_report_narrative' => 'Ringkasan contoh Morning Report lengkap sesuai standar presentasi rumah sakit.',
         ];
@@ -1764,12 +1782,12 @@ class PptGeneratorService
             return $this->extractPreviewSlides($templateAbsPath);
         }
 
-        $tempDir = storage_path('app/private/temp_preview_' . uniqid());
+        $tempDir = storage_path('app/private/temp_preview_'.uniqid());
         if (! is_dir($tempDir)) {
             mkdir($tempDir, 0755, true);
         }
 
-        $tempPptx = $tempDir . '/sample_preview.pptx';
+        $tempPptx = $tempDir.'/sample_preview.pptx';
         $sampleImages = [];
 
         if (function_exists('imagecreatetruecolor')) {
@@ -1777,7 +1795,7 @@ class PptGeneratorService
                 'ekg_image' => 'CONTOH GAMBAR EKG IGD',
                 'cxr_image' => 'CONTOH GAMBAR CXR IGD',
             ] as $slot => $label) {
-                $imgPath = $tempDir . '/' . $slot . '.png';
+                $imgPath = $tempDir.'/'.$slot.'.png';
                 $img = imagecreatetruecolor(640, 440);
                 $bg = imagecolorallocate($img, 241, 245, 249);
                 $border = imagecolorallocate($img, 148, 163, 184);
@@ -1796,7 +1814,7 @@ class PptGeneratorService
 
             return $this->extractPreviewSlides($tempPptx);
         } finally {
-            $files = glob($tempDir . '/*');
+            $files = glob($tempDir.'/*');
             if (is_array($files)) {
                 foreach ($files as $f) {
                     @unlink($f);
