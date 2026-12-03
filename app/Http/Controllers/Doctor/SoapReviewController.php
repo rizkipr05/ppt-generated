@@ -31,22 +31,25 @@ class SoapReviewController extends Controller
         return view('doctor.soap.review', compact('soapRecord', 'templates'));
     }
 
-    public function processAi(SoapRecord $soapRecord, AiSoapService $aiService): RedirectResponse
+    public function processAi(Request $request, SoapRecord $soapRecord, AiSoapService $aiService): RedirectResponse
     {
         $this->authorize('review', $soapRecord);
 
         $isRegenerate = filled($soapRecord->ai_generated_narrative);
+        $forceFallback = $request->boolean('force_fallback');
 
         try {
-            $aiService->processSoapRecord($soapRecord, auth()->user(), $isRegenerate);
+            $aiService->processSoapRecord($soapRecord, auth()->user(), $isRegenerate, $forceFallback);
 
             return redirect()
                 ->route('doctor.soap.review', $soapRecord)
-                ->with('success', $isRegenerate ? 'Narasi Morning Report berhasil disusun ulang oleh AI.' : 'SOAP berhasil diproses oleh AI.');
+                ->with('success', $forceFallback
+                    ? 'Narasi Morning Report berhasil disusun cepat dengan mode lokal.'
+                    : ($isRegenerate ? 'Narasi Morning Report berhasil disusun ulang oleh AI.' : 'SOAP berhasil diproses oleh AI.'));
         } catch (Throwable $e) {
             return redirect()
                 ->route('doctor.soap.review', $soapRecord)
-                ->with('error', 'Pemrosesan AI gagal: ' . $e->getMessage());
+                ->with('error', 'Pemrosesan AI gagal: '.$e->getMessage());
         }
     }
 
@@ -88,7 +91,7 @@ class SoapReviewController extends Controller
                     'planning' => $soapRecord->detail->ai_planning,
                     'morning_report_narrative' => $v['ai_generated_narrative'],
                 ],
-                'notes' => $v['notes'] ?: 'Dokter menyunting hasil narasi AI dan menyimpan sebagai draft review.',
+                'notes' => ($v['notes'] ?? null) ?: 'Dokter menyunting hasil narasi AI dan menyimpan sebagai draft review.',
             ]);
         });
 
@@ -100,13 +103,14 @@ class SoapReviewController extends Controller
     public function approve(
         UpdateSoapReviewRequest $request,
         SoapRecord $soapRecord,
+        PptGeneratorService $pptService,
         ActivityLogService $activityLog
     ): RedirectResponse {
         $this->authorize('approve', $soapRecord);
 
         $v = $request->validated();
 
-        DB::transaction(function () use ($soapRecord, $v): void {
+        DB::transaction(function () use ($request, $soapRecord, $v): void {
             $soapRecord->detail->update([
                 'ai_subjective' => $v['ai_subjective'] ?? $soapRecord->detail->ai_subjective,
                 'ai_objective' => $v['ai_objective'] ?? $soapRecord->detail->ai_objective,
@@ -114,13 +118,18 @@ class SoapReviewController extends Controller
                 'ai_planning' => $v['ai_planning'] ?? $soapRecord->detail->ai_planning,
             ]);
 
-            $soapRecord->update([
+            $updatePayload = [
                 'ai_generated_narrative' => $v['ai_generated_narrative'],
                 'approved_narrative' => $v['ai_generated_narrative'],
                 'approved_at' => now(),
                 'approved_by' => auth()->id(),
                 'status' => SoapRecord::STATUS_APPROVED,
-            ]);
+            ];
+            if ($request->filled('ppt_template_id')) {
+                $updatePayload['preferred_ppt_template_id'] = (int) $request->input('ppt_template_id');
+            }
+
+            $soapRecord->update($updatePayload);
 
             $nextVersion = ((int) $soapRecord->revisions()->max('version_number')) + 1;
             SoapRevision::query()->create([
@@ -136,11 +145,32 @@ class SoapReviewController extends Controller
                     'planning' => $soapRecord->detail->ai_planning,
                     'morning_report_narrative' => $v['ai_generated_narrative'],
                 ],
-                'notes' => $v['notes'] ?: 'Narasi Morning Report disetujui oleh dokter penanggung jawab.',
+                'notes' => ($v['notes'] ?? null) ?: 'Narasi Morning Report disetujui oleh dokter penanggung jawab.',
             ]);
         });
 
         $activityLog->log('soap.approved', "Menyetujui narasi Morning Report untuk SOAP {$soapRecord->soap_code}.", $soapRecord);
+
+        if ($request->boolean('and_generate_ppt')) {
+            $template = null;
+            if ($request->filled('ppt_template_id')) {
+                $template = PptTemplate::query()->find($request->input('ppt_template_id'));
+            } elseif ($soapRecord->preferred_ppt_template_id) {
+                $template = PptTemplate::query()->find($soapRecord->preferred_ppt_template_id);
+            }
+
+            try {
+                $export = $pptService->generateForSoapRecord($soapRecord->fresh(['patient', 'doctor.user', 'detail', 'attachments']), auth()->user(), $template);
+
+                return redirect()
+                    ->route('doctor.soap.review', $soapRecord)
+                    ->with('success', "Disetujui & Presentasi {$export->file_name} ({$export->slide_count} slide) siap diunduh!");
+            } catch (Throwable $e) {
+                return redirect()
+                    ->route('doctor.soap.review', $soapRecord)
+                    ->with('error', 'Narasi berhasil disetujui, namun gagal membuat PPTX: '.$e->getMessage());
+            }
+        }
 
         return redirect()
             ->route('doctor.soap.review', $soapRecord)
@@ -201,7 +231,7 @@ class SoapReviewController extends Controller
                 ->route('doctor.soap.review', $soapRecord)
                 ->with('success', "Presentasi {$export->file_name} ({$export->slide_count} slide) berhasil dibuat dan siap diunduh.");
         } catch (Throwable $e) {
-            return back()->with('error', 'Gagal membuat file PowerPoint: ' . $e->getMessage());
+            return back()->with('error', 'Gagal membuat file PowerPoint: '.$e->getMessage());
         }
     }
 }

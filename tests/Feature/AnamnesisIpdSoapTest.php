@@ -179,5 +179,18 @@ NOTES;
             ->assertOk()
             ->assertSee('Riwayat RMS/MRS:')
             ->assertSee('2 minggu kemarin opname');
+
+        // 1-klik Setujui & Buat PPTX sekaligus
+        $this->actingAs($doctorUser)
+            ->post(route('doctor.soap.review.approve', $soap), [
+                'ai_generated_narrative' => (string) $soap->ai_generated_narrative,
+                'ppt_template_id' => $template->id,
+                'and_generate_ppt' => '1',
+            ])
+            ->assertRedirect(route('doctor.soap.review', $soap));
+
+        $soap->refresh();
+        $this->assertSame(SoapRecord::STATUS_PPT_GENERATED, $soap->status);
+        $this->assertNotNull($soap->latestPptExport);
     }
 }

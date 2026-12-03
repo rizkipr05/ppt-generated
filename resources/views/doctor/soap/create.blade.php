@@ -1,48 +1,12 @@
 @php
     $pageSubtitle = $selectedTemplate
-        ? 'Langkah 2 dari 2: Isi formulir SOAP manual atau ekstrak otomatis dari dokumen'
-        : 'Langkah 1 dari 2: Pilih Template 1 atau Template 2 sebelum mengisi formulir SOAP';
+        ? 'Isi data SOAP per langkah atau tempel catatan langsung'
+        : 'Pilih format slide PowerPoint terlebih dahulu';
 @endphp
 
 <x-layouts.app title="Buat SOAP Baru" :subtitle="$pageSubtitle">
-    {{-- Indikator 2 Langkah --}}
-    <div class="mb-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <a href="{{ route('doctor.soap.create', $initialMethod === 'ocr' ? ['method' => 'ocr'] : []) }}"
-           class="flex items-center gap-3 p-3.5 rounded-[10px] border transition-colors {{ ! $selectedTemplate ? 'border-[#2563EB] bg-blue-50/50' : 'border-emerald-200 bg-emerald-50/40 hover:border-emerald-300' }}">
-            <span class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 {{ ! $selectedTemplate ? 'bg-[#2563EB] text-white' : 'bg-emerald-600 text-white' }}">
-                @if($selectedTemplate)
-                    <i data-lucide="check" class="w-4 h-4"></i>
-                @else
-                    1
-                @endif
-            </span>
-            <div class="min-w-0">
-                <div class="text-xs font-semibold uppercase tracking-wide {{ ! $selectedTemplate ? 'text-[#2563EB]' : 'text-emerald-700' }}">
-                    Langkah 1
-                </div>
-                <div class="text-sm font-semibold text-[#1E293B] truncate">
-                    Pilih Template Morning Report (1 atau 2)
-                </div>
-            </div>
-        </a>
-
-        <div class="flex items-center gap-3 p-3.5 rounded-[10px] border {{ $selectedTemplate ? 'border-[#2563EB] bg-blue-50/50' : 'border-[#E2E8F0] bg-white opacity-75' }}">
-            <span class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold shrink-0 {{ $selectedTemplate ? 'bg-[#2563EB] text-white' : 'bg-slate-200 text-slate-600' }}">
-                2
-            </span>
-            <div class="min-w-0">
-                <div class="text-xs font-semibold uppercase tracking-wide {{ $selectedTemplate ? 'text-[#2563EB]' : 'text-slate-500' }}">
-                    Langkah 2
-                </div>
-                <div class="text-sm font-semibold text-[#1E293B] truncate">
-                    Isi Formulir SOAP / Upload OCR
-                </div>
-            </div>
-        </div>
-    </div>
-
     @if(! $selectedTemplate)
-        <x-card title="Pilihan Template Morning Report Tersedia" subtitle="Pilih Template 1 atau Template 2 terlebih dahulu untuk masuk ke form pengisian SOAP">
+        <x-card title="Pilihan Template Morning Report Tersedia" subtitle="Pilih salah satu format slide untuk lanjut mengisi SOAP">
             @if($templates->isEmpty())
                 <div class="py-8 text-center text-sm text-slate-500">
                     Belum ada template PowerPoint yang tersedia. Hubungi admin untuk mengaktifkan template.
@@ -54,32 +18,29 @@
                             $selectParams = ['template_id' => $template->id];
                             if ($initialMethod === 'ocr') {
                                 $selectParams['method'] = 'ocr';
+                            } elseif ($initialMethod === 'notes') {
+                                $selectParams['method'] = 'notes';
                             }
                         @endphp
-                        <div class="p-4 rounded-[12px] border {{ $template->is_active ? 'border-[#2563EB] bg-blue-50/30' : 'border-[#E2E8F0] bg-white' }} flex flex-col justify-between gap-4">
+                        <div class="p-4 rounded-[12px] border {{ $template->is_active ? 'border-[#2563EB] bg-blue-50/30' : 'border-[#E2E8F0] bg-white' }} flex flex-col justify-between gap-3">
                             <div>
-                                <div class="flex flex-wrap items-center gap-2">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
                                     <span class="text-sm font-bold text-[#1E293B]">{{ $template->name }}</span>
-                                    @if($template->is_active)
-                                        <span class="badge bg-emerald-50 text-emerald-700 border border-emerald-200">Aktif</span>
-                                    @endif
-                                    <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">{{ $template->slide_count }} slide</span>
+                                    <div class="flex items-center gap-1.5">
+                                        @if($template->is_active)
+                                            <span class="badge bg-emerald-50 text-emerald-700 border border-emerald-200">Default</span>
+                                        @endif
+                                        <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">{{ $template->slide_count }} slide</span>
+                                    </div>
                                 </div>
-                                <p class="text-xs text-slate-600 mt-2 leading-relaxed">{{ $template->description ?: 'Template resmi rumah sakit' }}</p>
-                                <p class="text-[11px] text-slate-400 mt-1">{{ $template->hospital_name }}</p>
+                                <p class="text-xs text-slate-600 mt-1.5 leading-relaxed">{{ $template->description ?: 'Template resmi rumah sakit' }}</p>
                             </div>
-                            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                            <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
                                 <a href="{{ route('doctor.soap.create', $selectParams) }}" class="btn-primary text-xs">
-                                    <i data-lucide="arrow-right" class="w-4 h-4"></i>
-                                    Pilih & Lanjut ke Form SOAP
+                                    <i data-lucide="arrow-right" class="w-4 h-4"></i> Pilih & Isi SOAP
                                 </a>
                                 <a href="{{ route('files.ppt-templates.preview', $template) }}" class="btn-secondary text-xs">
-                                    <i data-lucide="eye" class="w-4 h-4"></i>
-                                    Preview Contoh
-                                </a>
-                                <a href="{{ route('files.ppt-templates.download', $template) }}" class="btn-secondary text-xs">
-                                    <i data-lucide="download" class="w-4 h-4"></i>
-                                    Unduh .pptx
+                                    <i data-lucide="eye" class="w-3.5 h-3.5"></i> Lihat Contoh
                                 </a>
                             </div>
                         </div>
@@ -88,26 +49,16 @@
             @endif
         </x-card>
     @else
-        <div class="mb-5 p-4 rounded-[12px] border border-[#2563EB]/30 bg-blue-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                    <span class="text-xs font-semibold uppercase tracking-wide text-[#2563EB]">Template Dipilih</span>
-                    <span class="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] text-slate-700 text-[11px] font-semibold">{{ $selectedTemplate->slide_count }} slide</span>
-                </div>
-                <div class="text-sm font-bold text-[#1E293B] mt-0.5">{{ $selectedTemplate->name }}</div>
-                @if($selectedTemplate->description)
-                    <p class="text-xs text-slate-600 mt-0.5 line-clamp-2">{{ $selectedTemplate->description }}</p>
-                @endif
+        {{-- Compact Selected Template Pill Bar --}}
+        <div class="mb-4 px-3.5 py-2.5 rounded-[10px] border border-[#E2E8F0] bg-white flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#2563EB] font-semibold shrink-0">{{ $selectedTemplate->slide_count }} Slide</span>
+                <span class="font-semibold text-[#1E293B] truncate">{{ $selectedTemplate->name }}</span>
             </div>
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
-                <a href="{{ route('files.ppt-templates.preview', $selectedTemplate) }}" target="_blank" class="btn-secondary text-xs">
-                    <i data-lucide="eye" class="w-4 h-4"></i>
-                    Preview Contoh
-                </a>
-                <a href="{{ route('doctor.soap.create', $initialMethod === 'ocr' ? ['method' => 'ocr'] : []) }}" class="btn-secondary text-xs">
-                    <i data-lucide="repeat" class="w-4 h-4"></i>
-                    Ganti Template
-                </a>
+            <div class="flex items-center gap-2 shrink-0">
+                <a href="{{ route('files.ppt-templates.preview', $selectedTemplate) }}" target="_blank" class="text-[#2563EB] hover:underline font-medium">Lihat Contoh</a>
+                <span class="text-slate-300">•</span>
+                <a href="{{ route('doctor.soap.create', $initialMethod === 'ocr' ? ['method' => 'ocr'] : []) }}" class="text-slate-600 hover:text-[#1E293B] font-medium">Ganti Template</a>
             </div>
         </div>
 
