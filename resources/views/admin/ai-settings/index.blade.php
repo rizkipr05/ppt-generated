@@ -43,7 +43,7 @@
                         </label>
                     </div>
                 </x-card>
-
+Solusinya sangat mudah (tanpa ubah kode): Saat di lokal/laptop Anda bebas pakai Antigravity AI (agy), lalu begitu naik ke cPanel tinggal buka menu Admin → Pengaturan AI & OCR (index.blade.php) dan ubah provider ke Google Gemini (bisa ambil API Key gratis dari Google AI Studio), OpenAI, atau Custom Endpoint (Groq/OpenRouter). Pemanggilan API memakai HTTPS biasa (cURL), sehingga 100% jalan lancar di semua paket cPanel dan jauh lebih cepat (~2–5 detik per SOAP).
                 <x-card title="Konfigurasi OCR & Upload Dokumen" subtitle="Pembacaan formulir SOAP scan (JPG, PNG, PDF)">
                     <div class="space-y-4">
                         <div>
