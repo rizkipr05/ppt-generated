@@ -31,24 +31,36 @@
         ]"
         class="fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-[#E2E8F0] flex flex-col transition-all duration-200">
         {{-- Brand Header --}}
-        <div class="h-16 px-4 flex items-center justify-between border-b border-[#E2E8F0]">
-            <a href="{{ route($user->dashboardRouteName()) }}" class="flex items-center gap-3 min-w-0">
+        <div :class="sidebarCollapsed ? 'lg:px-2 lg:justify-center' : ''"
+             class="h-16 px-4 flex items-center justify-between border-b border-[#E2E8F0]">
+            <a href="{{ route($user->dashboardRouteName()) }}"
+               class="flex items-center gap-3 min-w-0"
+               title="AI SOAP">
                 <div class="w-9 h-9 rounded-[10px] bg-[#2563EB] text-white flex items-center justify-center shrink-0">
                     <i data-lucide="stethoscope" class="w-5 h-5"></i>
                 </div>
-                <div x-show="!sidebarCollapsed" class="min-w-0">
+                <div :class="sidebarCollapsed ? 'lg:hidden' : ''" class="min-w-0">
                     <p class="text-sm font-bold text-[#1E293B] truncate">AI SOAP</p>
                 </div>
             </a>
-            <button type="button" @click="sidebarCollapsed = !sidebarCollapsed"
-                    class="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-                    title="Perkecil / Perluas Sidebar">
-                <i data-lucide="panel-left-close" class="w-4 h-4" x-show="!sidebarCollapsed"></i>
-                <i data-lucide="panel-left-open" class="w-4 h-4" x-show="sidebarCollapsed" x-cloak></i>
+            <button type="button" @click="sidebarCollapsed = true"
+                    :class="sidebarCollapsed ? 'lg:hidden' : 'lg:inline-flex'"
+                    class="hidden p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 shrink-0 transition-colors"
+                    title="Perkecil Sidebar">
+                <i data-lucide="panel-left-close" class="w-4 h-4"></i>
             </button>
             <button type="button" @click="sidebarOpen = false"
-                    class="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100">
+                    class="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 shrink-0">
                 <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+
+        {{-- Expand Button (Desktop Collapsed State) --}}
+        <div :class="sidebarCollapsed ? 'lg:block' : 'lg:hidden'" class="hidden px-3 pt-3">
+            <button type="button" @click="sidebarCollapsed = false"
+                    class="w-full flex items-center justify-center py-2.5 rounded-[10px] text-slate-500 hover:text-[#2563EB] hover:bg-blue-50 border border-[#E2E8F0] bg-slate-50/70 transition-colors cursor-pointer"
+                    title="Perluas Sidebar">
+                <i data-lucide="panel-left-open" class="w-[18px] h-[18px] shrink-0"></i>
             </button>
         </div>
 
@@ -71,9 +83,11 @@
                 @foreach($adminMenu as $item)
                     @php $active = request()->routeIs($item['match']); @endphp
                     <a href="{{ route($item['route']) }}"
+                       title="{{ $item['label'] }}"
+                       :class="sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''"
                        class="flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-sm font-medium transition-colors {{ $active ? 'bg-blue-50 text-[#2563EB] font-semibold' : 'text-slate-600 hover:bg-slate-50 hover:text-[#1E293B]' }}">
                         <i data-lucide="{{ $item['icon'] }}" class="w-[18px] h-[18px] shrink-0 {{ $active ? 'text-[#2563EB]' : 'text-slate-400' }}"></i>
-                        <span x-show="!sidebarCollapsed" class="truncate">{{ $item['label'] }}</span>
+                        <span :class="sidebarCollapsed ? 'lg:hidden' : ''" class="truncate">{{ $item['label'] }}</span>
                     </a>
                 @endforeach
             @else
@@ -89,9 +103,11 @@
                 @foreach($doctorMenu as $item)
                     @php $active = request()->routeIs($item['match']); @endphp
                     <a href="{{ route($item['route']) }}"
+                       title="{{ $item['label'] }}"
+                       :class="sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''"
                        class="flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-sm font-medium transition-colors {{ $active ? 'bg-blue-50 text-[#2563EB] font-semibold' : 'text-slate-600 hover:bg-slate-50 hover:text-[#1E293B]' }}">
                         <i data-lucide="{{ $item['icon'] }}" class="w-[18px] h-[18px] shrink-0 {{ $active ? 'text-[#2563EB]' : 'text-slate-400' }}"></i>
-                        <span x-show="!sidebarCollapsed" class="truncate">{{ $item['label'] }}</span>
+                        <span :class="sidebarCollapsed ? 'lg:hidden' : ''" class="truncate">{{ $item['label'] }}</span>
                     </a>
                 @endforeach
             @endif
@@ -102,9 +118,11 @@
             <form method="POST" action="{{ route('logout') }}">
                 @csrf
                 <button type="submit"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-sm font-medium text-rose-600 hover:bg-rose-50 transition-colors">
+                        title="Logout"
+                        :class="sidebarCollapsed ? 'lg:justify-center lg:px-0' : ''"
+                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-[10px] text-sm font-medium text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer">
                     <i data-lucide="log-out" class="w-[18px] h-[18px] shrink-0"></i>
-                    <span x-show="!sidebarCollapsed">Logout</span>
+                    <span :class="sidebarCollapsed ? 'lg:hidden' : ''">Logout</span>
                 </button>
             </form>
         </div>
