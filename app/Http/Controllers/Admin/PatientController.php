@@ -9,6 +9,7 @@ use App\Models\Patient;
 use App\Services\ActivityLogService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class PatientController extends Controller
@@ -73,14 +74,26 @@ class PatientController extends Controller
 
     public function destroy(Patient $patient, ActivityLogService $activityLog): RedirectResponse
     {
-        if ($patient->soapRecords()->exists()) {
-            return back()->with('error', 'Pasien ini memiliki catatan SOAP sehingga tidak dapat dihapus.');
-        }
-
         $name = $patient->full_name;
-        $patient->delete();
-        $activityLog->log('patient.deleted', "Menghapus data pasien {$name}.", $patient);
+        $soapCount = $patient->soapRecords()->count();
 
-        return redirect()->route('admin.patients.index')->with('success', 'Data pasien berhasil dihapus.');
+        DB::transaction(function () use ($patient): void {
+            $patient->soapRecords()->delete();
+            $patient->delete();
+        });
+
+        $activityLog->log(
+            'patient.deleted',
+            $soapCount > 0
+                ? "Menghapus data pasien {$name} beserta {$soapCount} catatan SOAP terkait."
+                : "Menghapus data pasien {$name}.",
+            $patient
+        );
+
+        return redirect()
+            ->route('admin.patients.index')
+            ->with('success', $soapCount > 0
+                ? "Data pasien {$name} beserta {$soapCount} catatan SOAP berhasil dihapus."
+                : 'Data pasien berhasil dihapus.');
     }
 }

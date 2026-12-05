@@ -255,10 +255,13 @@ class SoapController extends Controller
                 $patientPayload['occupation'] = Str::limit(trim((string) $fields['occupation']), 120, '');
             }
 
-            $patient = Patient::query()->updateOrCreate(
+            $patient = Patient::withTrashed()->updateOrCreate(
                 ['medical_record_number' => Str::limit($mrn, 50, '')],
                 $patientPayload
             );
+            if ($patient->trashed()) {
+                $patient->restore();
+            }
 
             $soap = SoapRecord::query()->create([
                 'soap_code' => $this->generateSoapCode(),
@@ -495,7 +498,7 @@ class SoapController extends Controller
         if ($request->input('patient_mode') === 'new') {
             $mrn = trim((string) $request->input('new_patient_mrn'));
 
-            return Patient::query()->updateOrCreate(
+            $patient = Patient::withTrashed()->updateOrCreate(
                 ['medical_record_number' => $mrn],
                 [
                     'full_name' => trim((string) $request->input('new_patient_name')),
@@ -509,6 +512,11 @@ class SoapController extends Controller
                     'created_by' => auth()->id(),
                 ]
             );
+            if ($patient->trashed()) {
+                $patient->restore();
+            }
+
+            return $patient;
         }
 
         return Patient::query()->findOrFail($request->input('patient_id'));

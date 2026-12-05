@@ -49,7 +49,7 @@
                                         <a href="{{ route('admin.patients.edit', $patient) }}" class="btn-secondary py-1.5 px-2.5 text-xs">Edit</a>
                                         <form method="POST" action="{{ route('admin.patients.destroy', $patient) }}"
                                               data-confirm-title="Hapus Data Pasien?"
-                                              data-confirm-message="Data pasien {{ $patient->full_name }} akan dihapus dari daftar. Tindakan ini tidak dapat dibatalkan."
+                                              data-confirm-message="{{ $patient->soap_records_count > 0 ? "Data pasien {$patient->full_name} beserta {$patient->soap_records_count} catatan SOAP terkait akan ikut dihapus." : "Data pasien {$patient->full_name} akan dihapus dari daftar." }}"
                                               data-confirm-button="Ya, Hapus"
                                               data-confirm-variant="danger">
                                             @csrf

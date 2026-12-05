@@ -7,7 +7,6 @@ use App\Http\Requests\Admin\StorePptTemplateRequest;
 use App\Http\Requests\Admin\UpdatePptTemplateRequest;
 use App\Models\PptTemplate;
 use App\Services\ActivityLogService;
-use App\Services\DefaultPptTemplateBuilder;
 use App\Services\PptGeneratorService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
@@ -21,15 +20,11 @@ class PptTemplateController extends Controller
     public function index(): View
     {
         $templates = PptTemplate::query()
-            ->with('uploader')
             ->withCount('exports')
-            ->orderByDesc('is_active')
-            ->latest()
+            ->orderByDesc('slide_count')
             ->get();
 
-        $supportedPlaceholders = DefaultPptTemplateBuilder::PLACEHOLDERS;
-
-        return view('admin.ppt-templates.index', compact('templates', 'supportedPlaceholders'));
+        return view('admin.ppt-templates.index', compact('templates'));
     }
 
     public function store(
@@ -38,7 +33,7 @@ class PptTemplateController extends Controller
         ActivityLogService $activityLog
     ): RedirectResponse {
         $file = $request->file('template_file');
-        $safeFileName = Str::slug(pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME)) . '-' . now()->format('YmdHis') . '.pptx';
+        $safeFileName = Str::slug(pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME)).'-'.now()->format('YmdHis').'.pptx';
         $storedPath = $file->storeAs('ppt_templates', $safeFileName, 'local');
 
         try {
@@ -46,7 +41,7 @@ class PptTemplateController extends Controller
         } catch (Throwable $e) {
             Storage::disk('local')->delete($storedPath);
 
-            return back()->withInput()->withErrors(['template_file' => 'Template PPTX tidak valid: ' . $e->getMessage()]);
+            return back()->withInput()->withErrors(['template_file' => 'Template PPTX tidak valid: '.$e->getMessage()]);
         }
 
         $activateNow = $request->boolean('activate_now');
@@ -95,7 +90,7 @@ class PptTemplateController extends Controller
 
         if ($request->hasFile('template_file')) {
             $file = $request->file('template_file');
-            $safeFileName = Str::slug(pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME)) . '-' . now()->format('YmdHis') . '.pptx';
+            $safeFileName = Str::slug(pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME)).'-'.now()->format('YmdHis').'.pptx';
             $storedPath = $file->storeAs('ppt_templates', $safeFileName, 'local');
 
             try {
@@ -103,7 +98,7 @@ class PptTemplateController extends Controller
             } catch (Throwable $e) {
                 Storage::disk('local')->delete($storedPath);
 
-                return back()->withInput()->withErrors(['template_file' => 'Template PPTX tidak valid: ' . $e->getMessage()]);
+                return back()->withInput()->withErrors(['template_file' => 'Template PPTX tidak valid: '.$e->getMessage()]);
             }
 
             if ($pptTemplate->file_path && Storage::disk('local')->exists($pptTemplate->file_path)) {

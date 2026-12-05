@@ -57,13 +57,12 @@ Route::middleware(['auth', 'active'])->group(function (): void {
 
         Route::get('/soap-records', [AdminSoapRecordController::class, 'index'])->name('soap-records.index');
         Route::get('/soap-records/{soapRecord}', [AdminSoapRecordController::class, 'show'])->name('soap-records.show');
+        Route::delete('/soap-records/{soapRecord}', [AdminSoapRecordController::class, 'destroy'])->name('soap-records.destroy');
 
         Route::get('/ppt-templates', [AdminPptTemplateController::class, 'index'])->name('ppt-templates.index');
-        Route::post('/ppt-templates', [AdminPptTemplateController::class, 'store'])->name('ppt-templates.store');
         Route::get('/ppt-templates/{pptTemplate}/edit', [AdminPptTemplateController::class, 'edit'])->name('ppt-templates.edit');
         Route::put('/ppt-templates/{pptTemplate}', [AdminPptTemplateController::class, 'update'])->name('ppt-templates.update');
         Route::patch('/ppt-templates/{pptTemplate}/activate', [AdminPptTemplateController::class, 'activate'])->name('ppt-templates.activate');
-        Route::delete('/ppt-templates/{pptTemplate}', [AdminPptTemplateController::class, 'destroy'])->name('ppt-templates.destroy');
 
         Route::get('/ai-settings', [AiSettingController::class, 'index'])->name('ai-settings.index');
         Route::put('/ai-settings', [AiSettingController::class, 'update'])->name('ai-settings.update');

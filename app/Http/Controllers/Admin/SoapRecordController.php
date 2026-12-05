@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use App\Models\Doctor;
 use App\Models\SoapRecord;
+use App\Services\ActivityLogService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -54,5 +56,17 @@ class SoapRecordController extends Controller
         $soapRecord->load(['patient', 'doctor.user', 'detail', 'attachments', 'revisions.user', 'pptExports.template', 'aiLogs']);
 
         return view('admin.soap-records.show', compact('soapRecord'));
+    }
+
+    public function destroy(SoapRecord $soapRecord, ActivityLogService $activityLog): RedirectResponse
+    {
+        $this->authorize('delete', $soapRecord);
+
+        $code = $soapRecord->soap_code;
+        $soapRecord->delete();
+
+        $activityLog->log('soap.deleted', "Admin menghapus catatan SOAP {$code}.");
+
+        return redirect()->route('admin.soap-records.index')->with('success', "Catatan SOAP {$code} berhasil dihapus.");
     }
 }

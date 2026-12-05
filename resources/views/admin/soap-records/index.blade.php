@@ -66,6 +66,17 @@
                                                 <i data-lucide="download" class="w-3.5 h-3.5"></i> PPTX
                                             </a>
                                         @endif
+                                        <form method="POST" action="{{ route('admin.soap-records.destroy', $soap) }}"
+                                              data-confirm-title="Hapus Catatan SOAP?"
+                                              data-confirm-message="Catatan SOAP {{ $soap->soap_code }} ({{ $soap->patient?->full_name }}) akan dihapus dari daftar."
+                                              data-confirm-button="Ya, Hapus"
+                                              data-confirm-variant="danger">
+                                            @csrf
+                                            @method('DELETE')
+                                            <button type="submit" class="btn-icon-danger" title="Hapus SOAP">
+                                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                            </button>
+                                        </form>
                                     </div>
                                 </td>
                             </tr>

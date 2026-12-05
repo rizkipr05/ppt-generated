@@ -15,7 +15,7 @@ class StorePatientRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'medical_record_number' => ['required', 'string', 'max:50', 'unique:patients,medical_record_number'],
+            'medical_record_number' => ['required', 'string', 'max:50', Rule::unique('patients', 'medical_record_number')->whereNull('deleted_at')],
             'full_name' => ['required', 'string', 'max:150'],
             'gender' => ['required', Rule::in(['L', 'P'])],
             'date_of_birth' => ['nullable', 'date'],

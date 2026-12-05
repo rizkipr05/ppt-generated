@@ -7,6 +7,7 @@ use App\Http\Requests\Admin\UpdateAiSettingsRequest;
 use App\Models\AiProcessingLog;
 use App\Services\ActivityLogService;
 use App\Services\AiSoapService;
+use App\Services\AntigravityCliService;
 use App\Services\SystemSettingService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -14,29 +15,30 @@ use Illuminate\View\View;
 
 class AiSettingController extends Controller
 {
-    public function index(SystemSettingService $settings): View
+    public function index(SystemSettingService $settings, AntigravityCliService $antigravity): View
     {
         $config = [
-            'ai_provider' => $settings->get('ai_provider', 'openai'),
-            'ai_model' => $settings->get('ai_model', 'gpt-4o-mini'),
-            'ai_endpoint' => $settings->get('ai_endpoint', 'https://api.openai.com/v1/chat/completions'),
+            'ai_provider' => $settings->get('ai_provider', config('ai_soap.ai.provider', 'antigravity')),
+            'ai_model' => $settings->get('ai_model', config('ai_soap.ai.model', 'default')),
+            'ai_endpoint' => $settings->get('ai_endpoint', config('ai_soap.ai.endpoint', '')),
             'ai_system_prompt' => $settings->get('ai_system_prompt', config('ai_soap.ai.system_prompt')),
             'ai_fallback_enabled' => (bool) $settings->get('ai_fallback_enabled', true),
-            'ocr_provider' => $settings->get('ocr_provider', 'ai_vision'),
-            'ocr_model' => $settings->get('ocr_model', 'gpt-4o-mini'),
-            'ocr_endpoint' => $settings->get('ocr_endpoint', ''),
+            'ocr_provider' => $settings->get('ocr_provider', config('ai_soap.ocr.provider', 'antigravity')),
+            'ocr_model' => $settings->get('ocr_model', config('ai_soap.ocr.model', 'default')),
+            'ocr_endpoint' => $settings->get('ocr_endpoint', config('ai_soap.ocr.endpoint', '')),
             'soap_max_upload_mb' => (int) $settings->get('soap_max_upload_mb', 10),
         ];
 
         $aiKeyInfo = $settings->getMaskedSecret('ai_api_key', 'ai_soap.ai.api_key');
         $ocrKeyInfo = $settings->getMaskedSecret('ocr_api_key', 'ai_soap.ocr.api_key');
+        $antigravityAvailable = $antigravity->isAvailable();
 
         $logs = AiProcessingLog::query()
             ->with(['user', 'soapRecord'])
             ->latest()
-            ->paginate(12);
+            ->paginate(10);
 
-        return view('admin.ai-settings.index', compact('config', 'aiKeyInfo', 'ocrKeyInfo', 'logs'));
+        return view('admin.ai-settings.index', compact('config', 'aiKeyInfo', 'ocrKeyInfo', 'antigravityAvailable', 'logs'));
     }
 
     public function update(

@@ -17,7 +17,7 @@ class UpdatePatientRequest extends FormRequest
         $patientId = $this->route('patient')?->id;
 
         return [
-            'medical_record_number' => ['required', 'string', 'max:50', Rule::unique('patients', 'medical_record_number')->ignore($patientId)],
+            'medical_record_number' => ['required', 'string', 'max:50', Rule::unique('patients', 'medical_record_number')->ignore($patientId)->whereNull('deleted_at')],
             'full_name' => ['required', 'string', 'max:150'],
             'gender' => ['required', Rule::in(['L', 'P'])],
             'date_of_birth' => ['nullable', 'date'],

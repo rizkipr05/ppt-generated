@@ -42,6 +42,11 @@ class SmokeRoutesTest extends TestCase
             $this->get($adminRoute)->assertStatus(200);
         }
 
+        $this->get('/admin/ppt-templates')
+            ->assertStatus(200)
+            ->assertDontSee('Upload Template PPTX Baru')
+            ->assertDontSee('Referensi Placeholder Resmi');
+
         // Pastikan kedua template default tersedia di database & preview contohnya berfungsi (baik mode terisi maupun placeholder)
         $templates = PptTemplate::query()->orderByDesc('slide_count')->get();
         $this->assertCount(2, $templates);
@@ -90,13 +95,13 @@ class SmokeRoutesTest extends TestCase
 
         // Langkah 2 di Buat SOAP membuka form input setelah memilih Template 2 (12 Slide)
         $template2 = $templates->firstWhere('slide_count', 12);
-        $this->get('/dokter/soap/create?template_id=' . $template2->id)
+        $this->get('/dokter/soap/create?template_id='.$template2->id)
             ->assertStatus(200)
             ->assertSee('Input Manual SOAP')
             ->assertDontSee('Daftar Placeholder Otomatis');
 
         // Tab OCR di Buat SOAP mengarah ke endpoint otomatis upload-generate dan menyembunyikan form manual ketika tab OCR aktif
-        $this->get('/dokter/soap/create?template_id=' . $template2->id . '&method=ocr')
+        $this->get('/dokter/soap/create?template_id='.$template2->id.'&method=ocr')
             ->assertStatus(200)
             ->assertSee(route('doctor.soap.upload-generate'));
 
@@ -171,5 +176,12 @@ class SmokeRoutesTest extends TestCase
         $this->actingAs($drRina)
             ->get(route('files.ppt-exports.preview', $createdSoap->latestPptExport))
             ->assertStatus(403);
+        // Admin dapat menghapus pasien beserta catatan SOAP terkait (soft delete)
+        $adminUser = User::query()->where('email', 'admin@rs-demo.local')->firstOrFail();
+        $this->actingAs($adminUser)
+            ->delete(route('admin.patients.destroy', $patient))
+            ->assertRedirect(route('admin.patients.index'));
+        $this->assertSoftDeleted('patients', ['id' => $patient->id]);
+        $this->assertSoftDeleted('soap_records', ['id' => $createdSoap->id]);
     }
 }
