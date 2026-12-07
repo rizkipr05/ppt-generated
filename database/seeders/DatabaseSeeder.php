@@ -13,7 +13,6 @@ class DatabaseSeeder extends Seeder
             UserAndDoctorSeeder::class,
             SystemSettingSeeder::class,
             PptTemplateSeeder::class,
-            PatientAndSoapSeeder::class,
         ]);
     }
 }

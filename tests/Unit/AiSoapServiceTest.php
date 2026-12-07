@@ -153,4 +153,59 @@ class AiSoapServiceTest extends TestCase
         $this->assertSame('antigravity', $result['provider']);
         $this->assertSame('Morning Report Antigravity: Nyeri kepala terstruktur.', $result['morning_report_narrative']);
     }
+
+    public function test_gemini_integration_parses_structured_json_response(): void
+    {
+        config()->set('ai_soap.ai.provider', 'gemini');
+        config()->set('ai_soap.ai.api_key', 'AIzaSyTestGeminiKey12345');
+        config()->set('ai_soap.ai.endpoint', 'https://api.openai.com/v1/chat/completions');
+        config()->set('ai_soap.ai.model', 'default');
+
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'subjective' => 'Keluhan utama: Nyeri dada kiri sejak 3 jam.',
+                                'objective' => 'TD 140/90 mmHg, Nadi 96 x/mnt, SpO2 98%.',
+                                'assessment' => 'Angina pektoris stabil.',
+                                'planning' => 'EKG serial, ISDN 5 mg SL bila nyeri.',
+                                'morning_report_narrative' => 'Laporan Morning Report Gemini: Pasien nyeri dada kiri.',
+                                'missing_fields' => [],
+                            ]),
+                        ]],
+                    ],
+                ]],
+                'usageMetadata' => [
+                    'promptTokenCount' => 150,
+                    'candidatesTokenCount' => 95,
+                ],
+            ], 200),
+        ]);
+
+        /** @var AiSoapService $service */
+        $service = app(AiSoapService::class);
+        $result = $service->generateFromPayload([
+            'department' => 'Jantung',
+            'patient' => ['full_name' => 'Pasien Fiktif'],
+            'subjective' => ['chief_complaint' => 'Nyeri dada kiri'],
+            'objective' => ['blood_pressure' => '140/90'],
+            'assessment' => ['diagnosis' => 'Angina pektoris'],
+            'planning' => ['therapy' => 'ISDN 5 mg'],
+        ]);
+
+        $this->assertSame('success', $result['status']);
+        $this->assertSame('gemini', $result['provider']);
+        $this->assertSame('gemini-3.5-flash-lite', $result['model']);
+        $this->assertSame('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent', $result['endpoint']);
+        $this->assertSame('Laporan Morning Report Gemini: Pasien nyeri dada kiri.', $result['morning_report_narrative']);
+        $this->assertSame(150, $result['prompt_tokens']);
+        $this->assertSame(95, $result['completion_tokens']);
+
+        Http::assertSent(function ($request) {
+            return $request->hasHeader('x-goog-api-key', 'AIzaSyTestGeminiKey12345')
+                && str_contains($request->url(), 'models/gemini-3.5-flash-lite:generateContent');
+        });
+    }
 }

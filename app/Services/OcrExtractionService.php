@@ -34,8 +34,11 @@ class OcrExtractionService
         if ($apiKey === '') {
             $apiKey = $this->settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key');
         }
-        if ($ocrEndpoint === '') {
+        if ($ocrEndpoint === '' && ! in_array($ocrProvider, ['gemini_vision', 'gemini'], true)) {
             $ocrEndpoint = (string) $this->settings->get('ai_endpoint', config('ai_soap.ai.endpoint', ''));
+        }
+        if (in_array($ocrProvider, ['gemini_vision', 'gemini'], true) && ($ocrModel === '' || strtolower($ocrModel) === 'default')) {
+            $ocrModel = 'gemini-3.5-flash-lite';
         }
 
         $fallbackEnabled = (bool) $this->settings->get('ai_fallback_enabled', config('ai_soap.ai.fallback_enabled', true));
@@ -728,11 +731,15 @@ PROMPT;
             ];
         }
 
-        if ($provider === 'gemini_vision') {
+        if (in_array($provider, ['gemini_vision', 'gemini'], true)) {
+            $geminiModel = $model !== '' && strtolower($model) !== 'default'
+                ? $model
+                : 'gemini-3.5-flash-lite';
+
             $base64 = base64_encode((string) file_get_contents($absolutePath));
             $geminiUrl = $endpoint !== '' && str_contains($endpoint, 'generativelanguage')
                 ? $endpoint
-                : "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}";
+                : "https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent";
 
             $parts = [['text' => $instruction]];
             if ($isPdf && $pdfText !== '') {
@@ -746,9 +753,17 @@ PROMPT;
                 ];
             }
 
-            $response = Http::timeout($timeout)->post($geminiUrl, [
+            $request = Http::timeout($timeout);
+            if (! str_contains($geminiUrl, 'key=')) {
+                $request = $request->withHeaders(['x-goog-api-key' => $apiKey]);
+            }
+
+            $response = $request->post($geminiUrl, [
                 'contents' => [['parts' => $parts]],
-                'generationConfig' => ['temperature' => 0.1],
+                'generationConfig' => [
+                    'temperature' => 0.1,
+                    'responseMimeType' => 'application/json',
+                ],
             ]);
 
             if (! $response->successful()) {

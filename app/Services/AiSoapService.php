@@ -146,14 +146,14 @@ class AiSoapService
         }
     }
 
-    public function generateFromPayload(array $clinicalData, ?string $customPrompt = null): array
+    public function generateFromPayload(array $clinicalData, ?string $customPrompt = null, array $overrides = []): array
     {
         @set_time_limit(180);
         $startedAt = microtime(true);
-        $provider = (string) $this->settings->get('ai_provider', config('ai_soap.ai.provider', 'antigravity'));
-        $model = (string) $this->settings->get('ai_model', config('ai_soap.ai.model', 'default'));
-        $endpoint = (string) $this->settings->get('ai_endpoint', config('ai_soap.ai.endpoint', 'https://api.openai.com/v1/chat/completions'));
-        $apiKey = $this->settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key');
+        $provider = (string) ($overrides['provider'] ?? $this->settings->get('ai_provider', config('ai_soap.ai.provider', 'antigravity')));
+        $model = (string) ($overrides['model'] ?? $this->settings->get('ai_model', config('ai_soap.ai.model', 'default')));
+        $endpoint = (string) ($overrides['endpoint'] ?? $this->settings->get('ai_endpoint', config('ai_soap.ai.endpoint', 'https://api.openai.com/v1/chat/completions')));
+        $apiKey = (string) ($overrides['api_key'] ?? $this->settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key'));
         $systemPrompt = $customPrompt ?: (string) $this->settings->get('ai_system_prompt', config('ai_soap.ai.system_prompt'));
         $fallbackEnabled = (bool) $this->settings->get('ai_fallback_enabled', config('ai_soap.ai.fallback_enabled', true));
         $timeout = (int) config('ai_soap.ai.timeout', 120);
@@ -190,11 +190,24 @@ class AiSoapService
 
             return $fallback;
         } elseif ($provider === 'gemini') {
+            $geminiModel = $model !== '' && strtolower($model) !== 'default'
+                ? $model
+                : 'gemini-3.5-flash-lite';
+            $model = $geminiModel;
+
             $geminiUrl = $endpoint !== '' && str_contains($endpoint, 'generativelanguage')
                 ? $endpoint
-                : "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key={$apiKey}";
+                : "https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent";
 
-            $response = Http::timeout($timeout)->post($geminiUrl, [
+            $endpoint = preg_replace('/([?&])key=[^&]+(&?)/', '$1', $geminiUrl) ?: $geminiUrl;
+            $endpoint = rtrim($endpoint, '?&');
+
+            $request = Http::timeout($timeout);
+            if (! str_contains($geminiUrl, 'key=')) {
+                $request = $request->withHeaders(['x-goog-api-key' => $apiKey]);
+            }
+
+            $response = $request->post($geminiUrl, [
                 'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
                 'contents' => [['parts' => [['text' => $userMessage]]]],
                 'generationConfig' => [
@@ -541,11 +554,11 @@ class AiSoapService
         ];
     }
 
-    public function testConnection(): array
+    public function testConnection(array $overrides = []): array
     {
-        $provider = (string) $this->settings->get('ai_provider', config('ai_soap.ai.provider', 'antigravity'));
-        $model = (string) $this->settings->get('ai_model', config('ai_soap.ai.model', 'default'));
-        $apiKey = $this->settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key');
+        $provider = (string) ($overrides['provider'] ?? $this->settings->get('ai_provider', config('ai_soap.ai.provider', 'antigravity')));
+        $model = (string) ($overrides['model'] ?? $this->settings->get('ai_model', config('ai_soap.ai.model', 'default')));
+        $apiKey = (string) ($overrides['api_key'] ?? $this->settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key'));
 
         if ($provider === 'antigravity') {
             if (! $this->antigravity->isAvailable()) {
@@ -597,7 +610,7 @@ class AiSoapService
                 'objective' => ['blood_pressure' => '120/80', 'heart_rate' => '80', 'temperature' => '38.0'],
                 'assessment' => ['diagnosis' => 'Observasi febris'],
                 'planning' => ['therapy' => 'Rehidrasi oral dan antipiretik'],
-            ]);
+            ], null, $overrides);
 
             $ms = (int) round((microtime(true) - $startedAt) * 1000);
 

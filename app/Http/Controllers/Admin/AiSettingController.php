@@ -56,8 +56,10 @@ class AiSettingController extends Controller
 
         if ($request->boolean('clear_ai_api_key')) {
             $settings->set('ai_api_key', '', ['group' => 'ai', 'is_encrypted' => false, 'label' => 'AI API Key']);
+            $settings->set('ocr_api_key', '', ['group' => 'ocr', 'is_encrypted' => false, 'label' => 'OCR API Key']);
         } elseif (filled($v['ai_api_key'] ?? null)) {
             $settings->set('ai_api_key', trim((string) $v['ai_api_key']), ['group' => 'ai', 'is_encrypted' => true, 'label' => 'AI API Key']);
+            $settings->set('ocr_api_key', '', ['group' => 'ocr', 'is_encrypted' => false, 'label' => 'OCR API Key']);
         }
 
         $settings->set('ocr_provider', $v['ocr_provider'], ['group' => 'ocr', 'label' => 'Provider OCR']);
@@ -79,6 +81,13 @@ class AiSettingController extends Controller
 
     public function testConnection(AiSoapService $aiService): JsonResponse
     {
-        return response()->json($aiService->testConnection());
+        $overrides = array_filter([
+            'provider' => request()->input('ai_provider'),
+            'model' => request()->input('ai_model'),
+            'endpoint' => request()->input('ai_endpoint'),
+            'api_key' => request()->input('ai_api_key'),
+        ], static fn ($value): bool => $value !== null && $value !== '');
+
+        return response()->json($aiService->testConnection($overrides));
     }
 }

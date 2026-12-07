@@ -6,8 +6,10 @@ use App\Models\Patient;
 use App\Models\PptTemplate;
 use App\Models\SoapRecord;
 use App\Models\User;
+use App\Services\SystemSettingService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class SmokeRoutesTest extends TestCase
@@ -183,5 +185,64 @@ class SmokeRoutesTest extends TestCase
             ->assertRedirect(route('admin.patients.index'));
         $this->assertSoftDeleted('patients', ['id' => $patient->id]);
         $this->assertSoftDeleted('soap_records', ['id' => $createdSoap->id]);
+    }
+
+    public function test_admin_can_save_unified_gemini_ai_and_ocr_api_key_and_test_connection(): void
+    {
+        $this->seed();
+
+        $admin = User::query()->where('email', 'admin@rs-demo.local')->firstOrFail();
+
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'subjective' => 'Demam 2 hari',
+                                'objective' => 'TD 120/80 mmHg',
+                                'assessment' => 'Observasi febris',
+                                'planning' => 'Rehidrasi oral',
+                                'morning_report_narrative' => 'Ringkasan klinis terverifikasi.',
+                                'missing_fields' => [],
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        $this->actingAs($admin)
+            ->postJson(route('admin.ai-settings.test-connection'), [
+                'ai_provider' => 'gemini',
+                'ai_model' => 'gemini-3.5-flash-lite',
+                'ai_endpoint' => '',
+                'ai_api_key' => 'AQ.TestUnifiedKey12345',
+            ])
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->actingAs($admin)
+            ->put(route('admin.ai-settings.update'), [
+                'ai_provider' => 'gemini',
+                'ai_model' => 'gemini-3.5-flash-lite',
+                'ai_endpoint' => '',
+                'ai_api_key' => 'AQ.TestUnifiedKey12345',
+                'ocr_provider' => 'gemini_vision',
+                'ocr_model' => 'gemini-3.5-flash-lite',
+                'ocr_endpoint' => '',
+                'ocr_api_key' => '',
+                'ai_system_prompt' => 'Prompt uji klinis',
+                'soap_max_upload_mb' => 15,
+                'ai_fallback_enabled' => '1',
+            ])
+            ->assertRedirect(route('admin.ai-settings.index'));
+
+        $settings = app(SystemSettingService::class);
+        $this->assertSame('gemini', $settings->get('ai_provider'));
+        $this->assertSame('gemini_vision', $settings->get('ocr_provider'));
+        $this->assertSame('AQ.TestUnifiedKey12345', $settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key'));
+        $this->assertSame('', $settings->resolveSecret('ocr_api_key', 'ai_soap.ocr.api_key'));
+        $this->assertSame(15, (int) $settings->get('soap_max_upload_mb'));
     }
 }

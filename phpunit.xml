@@ -30,7 +30,9 @@
         <env name="QUEUE_CONNECTION" value="sync"/>
         <env name="SESSION_DRIVER" value="array"/>
         <env name="AI_PROVIDER" value="openai"/>
+        <env name="AI_API_KEY" value=""/>
         <env name="OCR_PROVIDER" value="ai_vision"/>
+        <env name="OCR_API_KEY" value=""/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>

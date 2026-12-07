@@ -47,7 +47,7 @@ TEXT;
         config()->set('ai_soap.ocr.api_key', 'sk-vision-test');
         config()->set('ai_soap.ocr.endpoint', 'https://api.openai.com/v1/chat/completions');
 
-        $tmpImage = tempnam(sys_get_temp_dir(), 'soap_') . '.png';
+        $tmpImage = tempnam(sys_get_temp_dir(), 'soap_').'.png';
         $img = imagecreatetruecolor(64, 64);
         imagepng($img, $tmpImage);
         imagedestroy($img);
@@ -77,6 +77,56 @@ TEXT;
             $this->assertSame('api', $result['mode']);
             $this->assertSame('Dewi Lestari (Fiktif)', $result['fields']['patient_name']);
             $this->assertSame('Hipertensi Urgensi', $result['fields']['diagnosis']);
+        } finally {
+            @unlink($tmpImage);
+        }
+    }
+
+    public function test_gemini_vision_ocr_extracts_fields_from_image_via_api(): void
+    {
+        config()->set('ai_soap.ocr.provider', 'gemini_vision');
+        config()->set('ai_soap.ocr.api_key', 'AIzaSyTestGeminiVisionKey');
+        config()->set('ai_soap.ocr.endpoint', '');
+        config()->set('ai_soap.ocr.model', 'default');
+
+        $tmpImage = tempnam(sys_get_temp_dir(), 'soap_gemini_').'.png';
+        $img = imagecreatetruecolor(64, 64);
+        imagepng($img, $tmpImage);
+        imagedestroy($img);
+
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'patient_name' => 'Budi Santoso (Fiktif)',
+                                'medical_record_number' => 'RM-2026-0009',
+                                'chief_complaint' => 'Batuk berdahak 5 hari',
+                                'blood_pressure' => '125/80',
+                                'diagnosis' => 'Bronkitis Akut',
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        try {
+            /** @var OcrExtractionService $ocr */
+            $ocr = app(OcrExtractionService::class);
+            $result = $ocr->extractFromFile($tmpImage, 'image/png', 'soap_gemini.png');
+
+            $this->assertSame('success', $result['status']);
+            $this->assertSame('api', $result['mode']);
+            $this->assertSame('gemini_vision', $result['provider']);
+            $this->assertSame('Budi Santoso (Fiktif)', $result['fields']['patient_name']);
+            $this->assertSame('Bronkitis Akut', $result['fields']['diagnosis']);
+
+            Http::assertSent(function ($request) {
+                return $request->hasHeader('x-goog-api-key', 'AIzaSyTestGeminiVisionKey')
+                    && str_contains($request->url(), 'models/gemini-3.5-flash-lite:generateContent');
+            });
         } finally {
             @unlink($tmpImage);
         }
