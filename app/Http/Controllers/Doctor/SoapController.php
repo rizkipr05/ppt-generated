@@ -103,21 +103,47 @@ class SoapController extends Controller
         $maxKb = $maxMb * 1024;
 
         $request->validate([
-            'soap_document' => ['required', 'file', 'mimes:jpg,jpeg,png,pdf', "max:{$maxKb}"],
+            'soap_documents' => ['required', 'array', 'min:1', 'max:10'],
+            'soap_documents.*' => ['required', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+        ], [
+            'soap_documents.required' => 'Pilih minimal satu foto formulir SOAP.',
+            'soap_documents.*.mimes' => 'Hanya file foto JPG, JPEG, atau PNG yang diperbolehkan (PDF tidak didukung).',
         ]);
 
-        $file = $request->file('soap_document');
+        $files = $request->file('soap_documents', []);
         $tempDir = 'soap_temp/'.auth()->id();
-        $storedName = now()->format('YmdHis').'_'.Str::random(8).'.'.$file->getClientOriginalExtension();
-        $storedPath = $file->storeAs($tempDir, $storedName, 'local');
+        $storedFiles = [];
+
+        foreach ($files as $file) {
+            $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+            $storedName = now()->format('YmdHis').'_'.Str::random(8).'.'.$ext;
+            $storedPath = $file->storeAs($tempDir, $storedName, 'local');
+            $storedFiles[] = [
+                'file' => $file,
+                'temp_path' => $storedPath,
+                'absolutePath' => Storage::disk('local')->path($storedPath),
+                'mimeType' => $file->getMimeType() ?: 'image/jpeg',
+                'originalName' => $file->getClientOriginalName(),
+                'fileSize' => $file->getSize() ?: 0,
+            ];
+        }
 
         try {
-            $result = $ocrService->extractFromFile(
-                absolutePath: Storage::disk('local')->path($storedPath),
-                mimeType: $file->getMimeType() ?: 'application/octet-stream',
-                originalName: $file->getClientOriginalName(),
+            $result = $ocrService->extractFromFiles(
+                files: array_map(fn (array $item): array => [
+                    'absolutePath' => $item['absolutePath'],
+                    'mimeType' => $item['mimeType'],
+                    'originalName' => $item['originalName'],
+                ], $storedFiles),
                 user: auth()->user(),
             );
+
+            $attachments = array_map(fn (array $item): array => [
+                'temp_path' => $item['temp_path'],
+                'original_name' => $item['originalName'],
+                'mime_type' => $item['mimeType'],
+                'file_size' => $item['fileSize'],
+            ], $storedFiles);
 
             return response()->json([
                 'ok' => true,
@@ -126,19 +152,16 @@ class SoapController extends Controller
                 'message' => $result['message'],
                 'raw_text' => $result['raw_text'],
                 'fields' => $result['fields'],
-                'attachment' => [
-                    'temp_path' => $storedPath,
-                    'original_name' => $file->getClientOriginalName(),
-                    'mime_type' => $file->getMimeType(),
-                    'file_size' => $file->getSize(),
-                ],
+                'attachments' => $attachments,
             ]);
         } catch (Throwable $e) {
-            Storage::disk('local')->delete($storedPath);
+            foreach ($storedFiles as $item) {
+                Storage::disk('local')->delete($item['temp_path']);
+            }
 
             return response()->json([
                 'ok' => false,
-                'message' => 'Gagal mengekstrak dokumen SOAP: '.$e->getMessage(),
+                'message' => 'Gagal mengekstrak foto SOAP: '.$e->getMessage(),
             ], 422);
         }
     }
@@ -159,28 +182,55 @@ class SoapController extends Controller
         $maxKb = $maxMb * 1024;
 
         $request->validate([
-            'soap_document' => ['required', 'file', 'mimes:jpg,jpeg,png,pdf', "max:{$maxKb}"],
+            'soap_documents' => ['required', 'array', 'min:1', 'max:10'],
+            'soap_documents.*' => ['required', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
             'preferred_ppt_template_id' => ['nullable', 'exists:ppt_templates,id'],
+            'lab_blood_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'lab_urine_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'ekg_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'cxr_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'clinical_images' => ['nullable', 'array', 'max:10'],
+            'clinical_images.*' => ['file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+        ], [
+            'soap_documents.required' => 'Pilih minimal satu foto formulir SOAP.',
+            'soap_documents.*.mimes' => 'Hanya file foto JPG, JPEG, atau PNG yang diperbolehkan (PDF tidak didukung).',
         ]);
 
-        $file = $request->file('soap_document');
+        $files = $request->file('soap_documents', []);
         $tempDir = 'soap_temp/'.auth()->id();
-        $storedName = now()->format('YmdHis').'_'.Str::random(8).'.'.$file->getClientOriginalExtension();
-        $storedPath = $file->storeAs($tempDir, $storedName, 'local');
+        $storedFiles = [];
+
+        foreach ($files as $file) {
+            $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+            $storedName = now()->format('YmdHis').'_'.Str::random(8).'.'.$ext;
+            $storedPath = $file->storeAs($tempDir, $storedName, 'local');
+            $storedFiles[] = [
+                'file' => $file,
+                'temp_path' => $storedPath,
+                'absolutePath' => Storage::disk('local')->path($storedPath),
+                'mimeType' => $file->getMimeType() ?: 'image/jpeg',
+                'originalName' => $file->getClientOriginalName(),
+                'fileSize' => $file->getSize() ?: 0,
+            ];
+        }
 
         try {
-            $result = $ocrService->extractFromFile(
-                absolutePath: Storage::disk('local')->path($storedPath),
-                mimeType: $file->getMimeType() ?: 'application/octet-stream',
-                originalName: $file->getClientOriginalName(),
+            $result = $ocrService->extractFromFiles(
+                files: array_map(fn (array $item): array => [
+                    'absolutePath' => $item['absolutePath'],
+                    'mimeType' => $item['mimeType'],
+                    'originalName' => $item['originalName'],
+                ], $storedFiles),
                 user: auth()->user(),
             );
         } catch (Throwable $e) {
-            Storage::disk('local')->delete($storedPath);
+            foreach ($storedFiles as $item) {
+                Storage::disk('local')->delete($item['temp_path']);
+            }
 
             return redirect()
                 ->back()
-                ->with('error', 'Gagal mengekstrak dokumen SOAP: '.$e->getMessage());
+                ->with('error', 'Gagal mengekstrak foto SOAP: '.$e->getMessage());
         }
 
         $fields = is_array($result['fields'] ?? null) ? $result['fields'] : [];
@@ -223,8 +273,7 @@ class SoapController extends Controller
         $soapRecord = DB::transaction(function () use (
             $request,
             $doctor,
-            $file,
-            $storedPath,
+            $storedFiles,
             $result,
             $fields,
             $mrn,
@@ -294,21 +343,25 @@ class SoapController extends Controller
 
             $detail = SoapDetail::query()->create($detailPayload);
 
-            $destPath = 'soap_attachments/'.$soap->id.'/'.basename($storedPath);
-            Storage::disk('local')->move($storedPath, $destPath);
+            foreach ($storedFiles as $index => $item) {
+                $destPath = 'soap_attachments/'.$soap->id.'/'.basename($item['temp_path']);
+                Storage::disk('local')->move($item['temp_path'], $destPath);
 
-            SoapAttachment::query()->create([
-                'soap_record_id' => $soap->id,
-                'uploaded_by' => auth()->id(),
-                'original_name' => $file->getClientOriginalName(),
-                'stored_path' => $destPath,
-                'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
-                'file_size' => $file->getSize() ?: Storage::disk('local')->size($destPath),
-                'attachment_type' => 'soap_form',
-                'ocr_status' => 'completed',
-                'ocr_raw_text' => $result['raw_text'] ?? null,
-                'include_in_ppt' => false,
-            ]);
+                SoapAttachment::query()->create([
+                    'soap_record_id' => $soap->id,
+                    'uploaded_by' => auth()->id(),
+                    'original_name' => $item['originalName'],
+                    'stored_path' => $destPath,
+                    'mime_type' => $item['mimeType'],
+                    'file_size' => $item['fileSize'] ?: Storage::disk('local')->size($destPath),
+                    'attachment_type' => 'soap_form',
+                    'ocr_status' => 'completed',
+                    'ocr_raw_text' => $index === 0 ? ($result['raw_text'] ?? null) : null,
+                    'include_in_ppt' => false,
+                ]);
+            }
+
+            $this->attachExaminationImages($request, $soap);
 
             SoapRevision::query()->create([
                 'soap_record_id' => $soap->id,
@@ -316,7 +369,7 @@ class SoapController extends Controller
                 'version_number' => 1,
                 'action' => 'created',
                 'original_snapshot' => $detail->originalSnapshot(),
-                'notes' => 'SOAP dibuat otomatis dari upload formulir OCR.',
+                'notes' => 'SOAP dibuat otomatis dari upload '.count($storedFiles).' foto formulir OCR.',
             ]);
 
             return $soap;
@@ -420,9 +473,10 @@ class SoapController extends Controller
         $patients = Patient::query()->orderBy('full_name')->get();
         $templates = PptTemplate::query()->orderByDesc('is_active')->orderByDesc('slide_count')->get();
         $selectedTemplateId = $soapRecord->preferred_ppt_template_id ?? ($templates->firstWhere('is_active', true)?->id ?? $templates->first()?->id);
+        $selectedTemplate = $selectedTemplateId ? $templates->firstWhere('id', $selectedTemplateId) : null;
         $maxUploadMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
 
-        return view('doctor.soap.edit', compact('soapRecord', 'doctor', 'patients', 'templates', 'selectedTemplateId', 'maxUploadMb'));
+        return view('doctor.soap.edit', compact('soapRecord', 'doctor', 'patients', 'templates', 'selectedTemplateId', 'selectedTemplate', 'maxUploadMb'));
     }
 
     public function update(
@@ -524,25 +578,64 @@ class SoapController extends Controller
 
     protected function attachUploadedFiles(StoreSoapRequest $request, SoapRecord $soap): void
     {
-        $tempPath = (string) $request->input('ocr_temp_path', '');
-        if ($tempPath !== '' && str_starts_with($tempPath, 'soap_temp/'.auth()->id().'/') && Storage::disk('local')->exists($tempPath)) {
-            $destPath = 'soap_attachments/'.$soap->id.'/'.basename($tempPath);
-            Storage::disk('local')->move($tempPath, $destPath);
-
-            SoapAttachment::query()->create([
-                'soap_record_id' => $soap->id,
-                'uploaded_by' => auth()->id(),
-                'original_name' => (string) ($request->input('ocr_original_name') ?: basename($destPath)),
-                'stored_path' => $destPath,
-                'mime_type' => (string) ($request->input('ocr_mime_type') ?: 'application/octet-stream'),
-                'file_size' => (int) ($request->input('ocr_file_size') ?: Storage::disk('local')->size($destPath)),
-                'attachment_type' => 'soap_form',
-                'ocr_status' => 'completed',
-                'ocr_raw_text' => $request->input('ocr_raw_text'),
-                'include_in_ppt' => false,
-            ]);
+        $ocrAttachmentsRaw = (string) $request->input('ocr_attachments_json', '');
+        $ocrAttachments = [];
+        if ($ocrAttachmentsRaw !== '') {
+            $decoded = json_decode($ocrAttachmentsRaw, true);
+            if (is_array($decoded)) {
+                $ocrAttachments = $decoded;
+            }
         }
 
+        if (count($ocrAttachments) > 0) {
+            foreach ($ocrAttachments as $index => $item) {
+                $tempPath = (string) ($item['temp_path'] ?? '');
+                if ($tempPath === '' || ! str_starts_with($tempPath, 'soap_temp/'.auth()->id().'/') || ! Storage::disk('local')->exists($tempPath)) {
+                    continue;
+                }
+
+                $destPath = 'soap_attachments/'.$soap->id.'/'.basename($tempPath);
+                Storage::disk('local')->move($tempPath, $destPath);
+
+                SoapAttachment::query()->create([
+                    'soap_record_id' => $soap->id,
+                    'uploaded_by' => auth()->id(),
+                    'original_name' => (string) ($item['original_name'] ?? basename($destPath)),
+                    'stored_path' => $destPath,
+                    'mime_type' => (string) ($item['mime_type'] ?? 'image/jpeg'),
+                    'file_size' => (int) ($item['file_size'] ?? Storage::disk('local')->size($destPath)),
+                    'attachment_type' => 'soap_form',
+                    'ocr_status' => 'completed',
+                    'ocr_raw_text' => $index === 0 ? $request->input('ocr_raw_text') : null,
+                    'include_in_ppt' => false,
+                ]);
+            }
+        } else {
+            $tempPath = (string) $request->input('ocr_temp_path', '');
+            if ($tempPath !== '' && str_starts_with($tempPath, 'soap_temp/'.auth()->id().'/') && Storage::disk('local')->exists($tempPath)) {
+                $destPath = 'soap_attachments/'.$soap->id.'/'.basename($tempPath);
+                Storage::disk('local')->move($tempPath, $destPath);
+
+                SoapAttachment::query()->create([
+                    'soap_record_id' => $soap->id,
+                    'uploaded_by' => auth()->id(),
+                    'original_name' => (string) ($request->input('ocr_original_name') ?: basename($destPath)),
+                    'stored_path' => $destPath,
+                    'mime_type' => (string) ($request->input('ocr_mime_type') ?: 'image/jpeg'),
+                    'file_size' => (int) ($request->input('ocr_file_size') ?: Storage::disk('local')->size($destPath)),
+                    'attachment_type' => 'soap_form',
+                    'ocr_status' => 'completed',
+                    'ocr_raw_text' => $request->input('ocr_raw_text'),
+                    'include_in_ppt' => false,
+                ]);
+            }
+        }
+
+        $this->attachExaminationImages($request, $soap);
+    }
+
+    protected function attachExaminationImages(Request $request, SoapRecord $soap): void
+    {
         foreach (['lab_blood_image', 'lab_urine_image', 'ekg_image', 'cxr_image'] as $slotField) {
             if ($request->hasFile($slotField)) {
                 $image = $request->file($slotField);

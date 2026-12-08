@@ -92,6 +92,7 @@ class StoreSoapRequest extends FormRequest
             'follow_up_plan' => ['nullable', 'string', 'max:5000'],
 
             // OCR & Lampiran Gambar Klinis
+            'ocr_attachments_json' => ['nullable', 'string'],
             'ocr_temp_path' => ['nullable', 'string', 'max:500'],
             'ocr_original_name' => ['nullable', 'string', 'max:255'],
             'ocr_mime_type' => ['nullable', 'string', 'max:100'],
@@ -101,7 +102,7 @@ class StoreSoapRequest extends FormRequest
             'lab_urine_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
             'ekg_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
             'cxr_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
-            'clinical_images' => ['nullable', 'array', 'max:5'],
+            'clinical_images' => ['nullable', 'array', 'max:10'],
             'clinical_images.*' => ['file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
         ];
     }

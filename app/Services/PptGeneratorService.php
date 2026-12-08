@@ -181,11 +181,37 @@ class PptGeneratorService
 
         if ($hasPlaceholders) {
             $this->applyModeAPlaceholders($entries, $placeholders);
+            $availableSlots = $this->discoverImageSlotKeys($entries);
+
+            $remainingExtra = [];
+            foreach ($extraImages as $img) {
+                $freeSlot = null;
+                foreach ($availableSlots as $candidateSlot) {
+                    if (! isset($slotImages[$candidateSlot])) {
+                        $freeSlot = $candidateSlot;
+                        break;
+                    }
+                }
+
+                if ($freeSlot !== null) {
+                    $slotImages[$freeSlot] = $img;
+                } else {
+                    $remainingExtra[] = $img;
+                }
+            }
+            $extraImages = $remainingExtra;
+
             if ($slotImages !== []) {
-                $this->embedSlotImages($entries, $slotImages);
+                $unmatchedSlotImages = $this->embedSlotImages($entries, $slotImages);
+                if ($unmatchedSlotImages !== []) {
+                    $extraImages = array_merge($unmatchedSlotImages, $extraImages);
+                }
             }
         } else {
             $this->applyModeBHospitalShell($entries, $placeholders);
+            if ($slotImages !== []) {
+                $extraImages = array_merge(array_values($slotImages), $extraImages);
+            }
         }
 
         if ($extraImages !== []) {
@@ -478,8 +504,46 @@ class PptGeneratorService
         }
     }
 
-    protected function embedSlotImages(array &$entries, array $slotImages): void
+    /**
+     * @return array<int, string>
+     */
+    protected function discoverImageSlotKeys(array $entries): array
     {
+        $slots = [];
+
+        foreach ($this->orderedSlidePaths($entries) as $slidePath) {
+            $xml = $entries[$slidePath] ?? null;
+            if (! is_string($xml)) {
+                continue;
+            }
+
+            $dom = $this->loadXml($xml);
+            $xpath = $this->createXPath($dom);
+
+            foreach ($xpath->query('//p:cSld/p:spTree/p:sp/p:nvSpPr/p:cNvPr') as $cNvPr) {
+                if (! $cNvPr instanceof DOMElement) {
+                    continue;
+                }
+                $name = $cNvPr->getAttribute('name');
+                if (str_starts_with($name, 'ImageSlot_')) {
+                    $slotKey = substr($name, strlen('ImageSlot_'));
+                    if ($slotKey !== '' && ! in_array($slotKey, $slots, true)) {
+                        $slots[] = $slotKey;
+                    }
+                }
+            }
+        }
+
+        return $slots;
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    protected function embedSlotImages(array &$entries, array $slotImages): array
+    {
+        $matchedSlots = [];
+
         foreach ($this->orderedSlidePaths($entries) as $slidePath) {
             $xml = $entries[$slidePath] ?? null;
             if (! is_string($xml)) {
@@ -546,6 +610,7 @@ class PptGeneratorService
 
                 $this->appendPictureElement($dom, $spTree, $nextShapeId++, $rId, $x, $y, $targetW, $targetH, (string) ($imgInfo['caption'] ?? $slotKey));
                 $targetShape->parentNode?->removeChild($targetShape);
+                $matchedSlots[$slotKey] = true;
                 $modified = true;
             }
 
@@ -554,6 +619,15 @@ class PptGeneratorService
                 $entries[$relsPath] = $relsDom->saveXML();
             }
         }
+
+        $unmatched = [];
+        foreach ($slotImages as $slotKey => $imgInfo) {
+            if (! isset($matchedSlots[$slotKey])) {
+                $unmatched[] = $imgInfo;
+            }
+        }
+
+        return $unmatched;
     }
 
     protected function applyModeBHospitalShell(array &$entries, array $placeholders): void

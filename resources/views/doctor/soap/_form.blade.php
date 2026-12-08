@@ -7,6 +7,11 @@
     $savedChecklist = old('physical_exam_checklist', $detail?->physical_exam_checklist ? json_encode($detail->physical_exam_checklist) : '');
     $hasLabInitial = (bool) ($detail?->lab_blood || $detail?->lab_urine || $detail?->ekg_findings || $detail?->cxr_findings || $detail?->supporting_examination);
     $hasExtraApInitial = (bool) ($detail?->complication_diagnoses || $detail?->differential_diagnosis || $detail?->temporary_problem_list || $detail?->permanent_problem_list || $detail?->monitoring_plan || $detail?->education || $detail?->follow_up_plan);
+    $templateList = $templates ?? collect();
+    $templateExamSlotMap = $templateList->mapWithKeys(fn ($tpl): array => [
+        (string) $tpl->id => ($tpl->slide_count >= 15 || str_contains((string) $tpl->file_path, '15')),
+    ])->all();
+    $activeTemplateId = (string) old('preferred_ppt_template_id', ($selectedTemplate?->id ?? $selectedTemplateId ?? $templateList->firstWhere('is_active', true)?->id ?? $templateList->first()?->id ?? ''));
 @endphp
 
 <div x-data="soapFormManager({
@@ -18,7 +23,9 @@
     csrfToken: @js(csrf_token()),
     savedChecklistRaw: @js($savedChecklist),
     hasLabInitial: @js($hasLabInitial),
-    hasExtraApInitial: @js($hasExtraApInitial)
+    hasExtraApInitial: @js($hasExtraApInitial),
+    selectedTemplateId: @js($activeTemplateId),
+    templateExamSlotMap: @js($templateExamSlotMap)
 })" class="space-y-4">
 
     @if($isCreate)
@@ -38,7 +45,7 @@
                 <button type="button" @click="setTab('ocr')"
                         :class="tab === 'ocr' ? 'bg-[#2563EB] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'"
                         class="px-3.5 py-1.5 rounded-[8px] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer">
-                    <i data-lucide="scan-text" class="w-4 h-4"></i> Upload Foto / PDF
+                    <i data-lucide="image-plus" class="w-4 h-4"></i> Upload Foto
                 </button>
             </div>
 
@@ -83,41 +90,114 @@
             </x-card>
         </div>
 
-        {{-- Mode 3: Upload Foto / PDF (OCR) --}}
+        {{-- Mode 3: Upload Banyak Foto (OCR) + Edit Form + Upload Gambar Pemeriksaan --}}
         <div x-show="tab === 'ocr'" x-cloak>
-            <x-card title="Upload Foto / Screenshot Catatan SOAP" subtitle="Mendukung JPG, PNG, atau PDF (Maks. {{ $maxUploadMb }} MB) — langsung diproses AI">
-                <form x-ref="ocrAutoForm" method="POST" action="{{ route('doctor.soap.upload-generate') }}" enctype="multipart/form-data">
+            <x-card title="Upload Foto Catatan SOAP" subtitle="Mendukung banyak foto sekaligus (JPG, JPEG, PNG — Maks. {{ $maxUploadMb }} MB/foto). PDF tidak didukung.">
+                <form x-ref="ocrAutoForm" method="POST" action="{{ route('doctor.soap.upload-generate') }}" enctype="multipart/form-data" class="space-y-4">
                     @csrf
                     <input type="hidden" name="preferred_ppt_template_id" value="{{ $selectedTemplate?->id ?? $selectedTemplateId }}">
 
-                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div @dragover.prevent="dragging = true"
-                             @dragleave.prevent="dragging = false"
-                             @drop.prevent="handleDrop($event)"
-                             :class="dragging ? 'border-[#2563EB] bg-blue-50/50' : 'border-slate-300 bg-[#F8FAFC]'"
-                             class="border-2 border-dashed rounded-[12px] p-6 text-center flex flex-col items-center justify-center">
-                            <i data-lucide="upload-cloud" class="w-8 h-8 text-[#2563EB] mb-2"></i>
-                            <p class="text-sm font-semibold text-[#1E293B]">Seret screenshot / foto SOAP ke sini</p>
-                            <p class="text-xs text-slate-500 mt-0.5">Otomatis diekstrak & disusun menjadi narasi</p>
-                            <label class="mt-3 inline-flex btn-primary text-xs cursor-pointer">
-                                <i data-lucide="folder-open" class="w-4 h-4"></i> Pilih File
-                                <input type="file" name="soap_document" x-ref="ocrInput" @change="handleFileSelect($event)" accept=".jpg,.jpeg,.png,.pdf" class="hidden">
-                            </label>
-                            <template x-if="ocrMessage">
-                                <p class="mt-2 text-xs font-medium" :class="ocrError ? 'text-rose-600' : 'text-emerald-600'" x-text="ocrMessage"></p>
-                            </template>
+                    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                        {{-- Dropzone Multi-Foto --}}
+                        <div class="lg:col-span-5">
+                            <div @dragover.prevent="dragging = true"
+                                 @dragleave.prevent="dragging = false"
+                                 @drop.prevent="handleDrop($event)"
+                                 :class="dragging ? 'border-[#2563EB] bg-blue-50/50' : 'border-slate-300 bg-[#F8FAFC]'"
+                                 class="border-2 border-dashed rounded-[12px] p-6 text-center flex flex-col items-center justify-center h-full min-h-[200px]">
+                                <i data-lucide="images" class="w-8 h-8 text-[#2563EB] mb-2"></i>
+                                <p class="text-sm font-semibold text-[#1E293B]">Seret banyak foto SOAP ke sini</p>
+                                <p class="text-xs text-slate-500 mt-0.5">Hanya foto JPG, JPEG, atau PNG (maks. 10 foto)</p>
+                                <label class="mt-3 inline-flex btn-primary text-xs cursor-pointer">
+                                    <i data-lucide="folder-open" class="w-4 h-4"></i> Pilih Foto (Bisa Banyak)
+                                    <input type="file" name="soap_documents[]" x-ref="ocrInput" @change="handleFileSelect($event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple class="hidden">
+                                </label>
+                                <template x-if="ocrMessage">
+                                    <p class="mt-2 text-xs font-medium" :class="ocrError ? 'text-rose-600' : 'text-emerald-600'" x-text="ocrMessage"></p>
+                                </template>
+                            </div>
                         </div>
 
-                        <div class="border border-[#E2E8F0] rounded-[12px] bg-[#F8FAFC] p-3 flex flex-col justify-center items-center min-h-[180px]">
-                            <template x-if="!previewUrl">
-                                <p class="text-xs text-slate-400">Preview dokumen muncul di sini</p>
+                        {{-- Preview Grid Banyak Foto --}}
+                        <div class="lg:col-span-7 border border-[#E2E8F0] rounded-[12px] bg-[#F8FAFC] p-3 flex flex-col min-h-[200px]">
+                            <div class="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200/80">
+                                <span class="text-xs font-semibold text-slate-700" x-text="selectedFiles.length > 0 ? selectedFiles.length + ' foto SOAP dipilih' : 'Preview Foto SOAP'"></span>
+                                <button type="button" x-show="selectedFiles.length > 0" @click="clearOcrFiles()" class="text-[11px] font-medium text-rose-600 hover:underline cursor-pointer">
+                                    Hapus Semua
+                                </button>
+                            </div>
+
+                            <template x-if="selectedFiles.length === 0">
+                                <div class="flex-1 flex flex-col items-center justify-center text-center py-6">
+                                    <i data-lucide="image" class="w-7 h-7 text-slate-300 mb-1.5"></i>
+                                    <p class="text-xs text-slate-400">Preview foto catatan SOAP akan muncul di sini</p>
+                                </div>
                             </template>
-                            <template x-if="previewUrl && isImagePreview">
-                                <img :src="previewUrl" alt="Preview" class="max-h-56 rounded-lg object-contain">
-                            </template>
-                            <template x-if="previewUrl && !isImagePreview">
-                                <iframe :src="previewUrl" class="w-full h-52 rounded-lg bg-white"></iframe>
-                            </template>
+
+                            <div x-show="selectedFiles.length > 0" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                                <template x-for="(item, idx) in selectedFiles" :key="item.url">
+                                    <div class="relative group rounded-[10px] border border-slate-200 bg-white p-1.5 shadow-2xs">
+                                        <button type="button" @click="removeOcrFile(idx)"
+                                                title="Hapus foto ini"
+                                                class="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer z-10">
+                                            &times;
+                                        </button>
+                                        <img :src="item.url" :alt="item.name" class="w-full h-24 object-cover rounded-[7px] bg-slate-100">
+                                        <div class="mt-1 px-0.5">
+                                            <p class="text-[11px] font-medium text-slate-700 truncate" x-text="item.name"></p>
+                                            <p class="text-[10px] text-slate-400" x-text="item.sizeLabel"></p>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+                        </div>
+                    </div>
+
+                    {{-- Menu Upload Gambar Pemeriksaan Penunjang --}}
+                    <div class="rounded-[12px] border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <div>
+                                <h4 class="text-xs font-bold text-[#1E293B]">Upload Gambar Pemeriksaan Penunjang (Opsional)</h4>
+                                <p class="text-[11px] text-slate-500" x-text="hasFourExamSlots ? 'PPT 1 (15 Slide) memiliki 4 tempat upload gambar pemeriksaan (Lab Darah, Lab Urinalisa, EKG, CXR) yang masuk ke masing-masing slide.' : 'PPT 2 (12 Slide) memiliki 2 tempat upload gambar pemeriksaan (Lab Darah & Lab Urinalisa) yang masuk ke masing-masing slide.'"></p>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3" :class="hasFourExamSlots ? 'lg:grid-cols-4' : 'lg:grid-cols-2'">
+                            <div class="bg-white rounded-[10px] border border-slate-200 p-2.5">
+                                <label class="saas-label">1. Foto Lab Darah &amp; Kimia</label>
+                                <input type="file" name="lab_blood_image" x-ref="ocrLabBlood" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            </div>
+                            <div class="bg-white rounded-[10px] border border-slate-200 p-2.5">
+                                <label class="saas-label">2. Foto Lab Urinalisa</label>
+                                <input type="file" name="lab_urine_image" x-ref="ocrLabUrine" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            </div>
+                            <div x-show="hasFourExamSlots" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5">
+                                <label class="saas-label">3. Foto EKG</label>
+                                <input type="file" name="ekg_image" x-ref="ocrEkg" :disabled="!hasFourExamSlots" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            </div>
+                            <div x-show="hasFourExamSlots" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5">
+                                <label class="saas-label">4. Foto CXR / Rontgen Toraks</label>
+                                <input type="file" name="cxr_image" x-ref="ocrCxr" :disabled="!hasFourExamSlots" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            </div>
+                        </div>
+                    </div>
+
+                    {{-- Menu Edit Form & Proses AI --}}
+                    <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+                        <button type="button" @click="switchToManualForm()" class="btn-secondary text-xs">
+                            <i data-lucide="file-pen-line" class="w-4 h-4"></i> Edit Form Manual
+                        </button>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button type="button" @click="extractOcrToForm()" :disabled="selectedFiles.length === 0 || extractingOcr"
+                                    class="btn-secondary text-xs disabled:opacity-50 disabled:cursor-not-allowed">
+                                <i data-lucide="clipboard-edit" class="w-4 h-4"></i>
+                                <span x-text="extractingOcr ? 'Mengekstrak Foto...' : 'Ekstrak & Edit Form'"></span>
+                            </button>
+                            <button type="button" @click="submitOcrAutoGenerate()" :disabled="selectedFiles.length === 0 || uploading"
+                                    class="btn-primary text-xs disabled:opacity-50 disabled:cursor-not-allowed">
+                                <i data-lucide="sparkles" class="w-4 h-4"></i> Langsung Proses AI
+                            </button>
                         </div>
                     </div>
                 </form>
@@ -134,9 +214,10 @@
             @method('PUT')
         @endif
 
-        <input type="hidden" name="input_method" value="manual">
+        <input type="hidden" name="input_method" :value="inputMethod">
         <input type="hidden" name="action" x-ref="submitActionInput" value="process_ai">
         <input type="hidden" name="physical_exam_checklist" :value="JSON.stringify(pe)">
+        <input type="hidden" name="ocr_attachments_json" :value="JSON.stringify(ocrAttachments)">
         <input type="hidden" name="ocr_temp_path" x-model="ocrMeta.temp_path">
         <input type="hidden" name="ocr_original_name" x-model="ocrMeta.original_name">
         <input type="hidden" name="ocr_mime_type" x-model="ocrMeta.mime_type">
@@ -530,22 +611,22 @@
                             <div>
                                 <label class="saas-label">Lab Darah &amp; Kimia</label>
                                 <textarea name="lab_blood" id="field_lab_blood" rows="2" class="saas-input text-xs">{{ old('lab_blood', $detail?->lab_blood) }}</textarea>
-                                <input type="file" name="lab_blood_image" accept=".jpg,.jpeg,.png" class="saas-input text-[11px] mt-1 py-1">
+                                <input type="file" name="lab_blood_image" x-ref="manualLabBlood" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
                             <div>
                                 <label class="saas-label">Lab Urinalisa</label>
                                 <textarea name="lab_urine" id="field_lab_urine" rows="2" class="saas-input text-xs">{{ old('lab_urine', $detail?->lab_urine) }}</textarea>
-                                <input type="file" name="lab_urine_image" accept=".jpg,.jpeg,.png" class="saas-input text-[11px] mt-1 py-1">
+                                <input type="file" name="lab_urine_image" x-ref="manualLabUrine" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
                             <div>
                                 <label class="saas-label">EKG</label>
                                 <textarea name="ekg_findings" id="field_ekg_findings" rows="2" class="saas-input text-xs">{{ old('ekg_findings', $detail?->ekg_findings) }}</textarea>
-                                <input type="file" name="ekg_image" accept=".jpg,.jpeg,.png" class="saas-input text-[11px] mt-1 py-1">
+                                <input x-show="hasFourExamSlots" x-cloak :disabled="!hasFourExamSlots" type="file" name="ekg_image" x-ref="manualEkg" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
                             <div>
                                 <label class="saas-label">CXR / Rontgen Toraks</label>
                                 <textarea name="cxr_findings" id="field_cxr_findings" rows="2" class="saas-input text-xs">{{ old('cxr_findings', $detail?->cxr_findings) }}</textarea>
-                                <input type="file" name="cxr_image" accept=".jpg,.jpeg,.png" class="saas-input text-[11px] mt-1 py-1">
+                                <input x-show="hasFourExamSlots" x-cloak :disabled="!hasFourExamSlots" type="file" name="cxr_image" x-ref="manualCxr" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
                             <div class="md:col-span-2">
                                 <label class="saas-label">Penunjang Lainnya</label>
@@ -637,7 +718,7 @@
                         @endphp
                         <div>
                             <label class="saas-label">Template Slide Morning Report</label>
-                            <select name="preferred_ppt_template_id" class="saas-input text-xs">
+                            <select name="preferred_ppt_template_id" x-model="selectedTemplateId" class="saas-input text-xs">
                                 @foreach($templates as $tpl)
                                     <option value="{{ $tpl->id }}" @selected((int) $chosenTemplateId === (int) $tpl->id)>
                                         {{ $tpl->name }} ({{ $tpl->slide_count }} slide)
@@ -692,6 +773,12 @@ function soapFormManager(config) {
     return {
         tab: config.initialTab || 'manual',
         patientMode: config.patientMode || 'new',
+        selectedTemplateId: config.selectedTemplateId || '',
+        templateExamSlotMap: config.templateExamSlotMap || {},
+        get hasFourExamSlots() {
+            const val = this.templateExamSlotMap[String(this.selectedTemplateId)];
+            return val === undefined ? true : !!val;
+        },
         activeStep: 'patient',
         showAllSteps: false,
         activeRegionTab: 'headNeck',
@@ -710,13 +797,14 @@ function soapFormManager(config) {
             { key: 'extremities', label: 'Ekstremitas', field: 'exam_extremities' },
         ],
         dragging: false,
-        selectedFile: null,
-        previewUrl: null,
-        isImagePreview: false,
+        selectedFiles: [],
         uploading: false,
+        extractingOcr: false,
         progress: 0,
         ocrMessage: '',
         ocrError: false,
+        inputMethod: 'manual',
+        ocrAttachments: [],
         rawNotesText: '',
         parsingNotes: false,
         notesParseMessage: '',
@@ -1115,49 +1203,186 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                 });
         },
         handleFileSelect(e) {
-            const file = e.target.files[0];
-            if (file) this.prepareFile(file);
+            const files = Array.from(e.target.files || []);
+            if (files.length > 0) this.addOcrFiles(files);
         },
         handleDrop(e) {
             this.dragging = false;
-            const file = e.dataTransfer.files[0];
-            if (file) {
-                if (typeof DataTransfer !== 'undefined' && this.$refs.ocrInput) {
-                    const dt = new DataTransfer();
-                    dt.items.add(file);
-                    this.$refs.ocrInput.files = dt.files;
-                }
-                this.prepareFile(file);
-            }
+            const files = Array.from(e.dataTransfer.files || []);
+            if (files.length > 0) this.addOcrFiles(files);
         },
-        prepareFile(file) {
-            const allowed = ['image/jpeg', 'image/png', 'application/pdf'];
+        addOcrFiles(files) {
+            const allowed = ['image/jpeg', 'image/png'];
             const maxBytes = config.maxUploadMb * 1024 * 1024;
-            if (!allowed.includes(file.type) && !/\.(jpg|jpeg|png|pdf)$/i.test(file.name)) {
-                this.ocrError = true;
-                this.ocrMessage = 'Gunakan file JPG, PNG, atau PDF.';
-                return;
+            const maxFiles = 10;
+            this.ocrError = false;
+            this.ocrMessage = '';
+
+            for (const file of files) {
+                if (this.selectedFiles.length >= maxFiles) {
+                    this.ocrError = true;
+                    this.ocrMessage = `Maksimal ${maxFiles} foto SOAP per pengunggahan.`;
+                    break;
+                }
+                const isAllowedMime = allowed.includes(file.type);
+                const isAllowedExt = /\.(jpg|jpeg|png)$/i.test(file.name);
+                if (!isAllowedMime && !isAllowedExt) {
+                    this.ocrError = true;
+                    this.ocrMessage = 'Hanya file foto JPG, JPEG, atau PNG yang didukung (PDF tidak diperbolehkan).';
+                    continue;
+                }
+                if (file.size > maxBytes) {
+                    this.ocrError = true;
+                    this.ocrMessage = `Ukuran foto "${file.name}" melebihi batas ${config.maxUploadMb} MB.`;
+                    continue;
+                }
+                const alreadyAdded = this.selectedFiles.some(
+                    (item) => item.name === file.name && item.file.size === file.size && item.file.lastModified === file.lastModified
+                );
+                if (alreadyAdded) continue;
+
+                const kb = Math.round(file.size / 1024);
+                const sizeLabel = kb >= 1024 ? (kb / 1024).toFixed(1) + ' MB' : kb + ' KB';
+                this.selectedFiles.push({
+                    file,
+                    url: URL.createObjectURL(file),
+                    name: file.name,
+                    sizeLabel,
+                });
             }
-            if (file.size > maxBytes) {
-                this.ocrError = true;
-                this.ocrMessage = `Maksimal ukuran file ${config.maxUploadMb} MB.`;
-                return;
-            }
-            this.selectedFile = file;
+
+            this.syncOcrInputFiles();
+        },
+        removeOcrFile(index) {
+            const removed = this.selectedFiles.splice(index, 1)[0];
+            if (removed?.url) URL.revokeObjectURL(removed.url);
+            this.syncOcrInputFiles();
+        },
+        clearOcrFiles() {
+            this.selectedFiles.forEach((item) => {
+                if (item.url) URL.revokeObjectURL(item.url);
+            });
+            this.selectedFiles = [];
             this.ocrMessage = '';
             this.ocrError = false;
-            this.isImagePreview = file.type.startsWith('image/');
-            if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
-            this.previewUrl = URL.createObjectURL(file);
-            this.submitOcrAutoGenerate();
+            this.syncOcrInputFiles();
+        },
+        syncOcrInputFiles() {
+            if (typeof DataTransfer === 'undefined' || !this.$refs.ocrInput) return;
+            const dt = new DataTransfer();
+            this.selectedFiles.forEach((item) => dt.items.add(item.file));
+            this.$refs.ocrInput.files = dt.files;
+        },
+        syncExamImagesToManualForm() {
+            if (typeof DataTransfer === 'undefined') return;
+            const pairs = [
+                ['ocrLabBlood', 'manualLabBlood'],
+                ['ocrLabUrine', 'manualLabUrine'],
+                ['ocrEkg', 'manualEkg'],
+                ['ocrCxr', 'manualCxr'],
+            ];
+            let hasAny = false;
+            pairs.forEach(([srcRef, dstRef]) => {
+                const src = this.$refs[srcRef];
+                const dst = this.$refs[dstRef];
+                if (!src || !dst || !src.files || src.files.length === 0) return;
+                const dt = new DataTransfer();
+                Array.from(src.files).forEach((f) => dt.items.add(f));
+                dst.files = dt.files;
+                hasAny = true;
+            });
+            if (hasAny) {
+                this.showLabSection = true;
+            }
+        },
+        switchToManualForm() {
+            this.syncExamImagesToManualForm();
+            this.tab = 'manual';
+            this.showAllSteps = true;
+        },
+        extractOcrToForm() {
+            if (this.selectedFiles.length === 0) {
+                this.ocrError = true;
+                this.ocrMessage = 'Pilih minimal satu foto SOAP terlebih dahulu.';
+                return;
+            }
+
+            this.extractingOcr = true;
+            this.ocrError = false;
+            this.ocrMessage = '';
+
+            const formData = new FormData();
+            this.selectedFiles.forEach((item) => {
+                formData.append('soap_documents[]', item.file);
+            });
+
+            window.showLoading?.({
+                title: 'Mengekstrak Foto SOAP ke Form...',
+                message: `Membaca ${this.selectedFiles.length} foto catatan SOAP agar siap diedit di formulir.`,
+                steps: ['Mengunggah foto SOAP', 'Mengekstrak data klinis', 'Mengisi kolom formulir'],
+            });
+
+            fetch(config.extractUrl, {
+                method: 'POST',
+                headers: {
+                    'X-CSRF-TOKEN': config.csrfToken,
+                    'Accept': 'application/json',
+                },
+                body: formData,
+            })
+                .then(async (res) => {
+                    const data = await res.json().catch(() => ({}));
+                    return { ok: res.ok, data };
+                })
+                .then(({ ok, data }) => {
+                    this.extractingOcr = false;
+                    window.hideLoading?.();
+
+                    if (!ok || !data.ok) {
+                        this.ocrError = true;
+                        this.ocrMessage = data.message || 'Gagal mengekstrak foto SOAP.';
+                        return;
+                    }
+
+                    const fields = data.fields || {};
+                    this.populateFormFields(fields);
+                    if (!document.getElementById('field_new_patient_mrn')?.value) this.generateAutoMrn();
+                    if (!document.getElementById('field_new_patient_name')?.value) {
+                        document.getElementById('field_new_patient_name').value = 'Pasien Formulir SOAP';
+                    }
+
+                    this.ocrAttachments = Array.isArray(data.attachments) ? data.attachments : [];
+                    this.ocrMeta.raw_text = data.raw_text || '';
+                    this.inputMethod = 'ocr';
+                    this.syncExamImagesToManualForm();
+                    this.tab = 'manual';
+                    this.showAllSteps = true;
+
+                    window.showToast?.({
+                        type: 'success',
+                        title: 'Foto Masuk ke Form',
+                        message: data.message || 'Data dari foto SOAP berhasil dimasukkan ke form. Silakan periksa & edit.',
+                    });
+                })
+                .catch(() => {
+                    this.extractingOcr = false;
+                    window.hideLoading?.();
+                    this.ocrError = true;
+                    this.ocrMessage = 'Gagal menghubungi server saat mengekstrak foto.';
+                });
         },
         submitOcrAutoGenerate() {
-            if (!this.selectedFile || !this.$refs.ocrAutoForm) return;
+            if (this.selectedFiles.length === 0 || !this.$refs.ocrAutoForm) {
+                this.ocrError = true;
+                this.ocrMessage = 'Pilih minimal satu foto SOAP terlebih dahulu.';
+                return;
+            }
+            this.syncOcrInputFiles();
             this.uploading = true;
             window.showLoading?.({
                 title: 'Mengekstrak & Menyusun Narasi AI...',
-                message: 'Dokumen SOAP sedang dibaca dan disusun menjadi narasi Morning Report.',
-                steps: ['Membaca dokumen SOAP', 'Mengekstrak data klinis', 'Menyusun narasi AI'],
+                message: `${this.selectedFiles.length} foto SOAP sedang dibaca dan disusun menjadi narasi Morning Report.`,
+                steps: ['Membaca foto SOAP', 'Mengekstrak data klinis', 'Menyusun narasi AI'],
             });
             setTimeout(() => {
                 this.$refs.ocrAutoForm?.submit();

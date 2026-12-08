@@ -102,22 +102,53 @@ class SmokeRoutesTest extends TestCase
             ->assertSee('Input Manual SOAP')
             ->assertDontSee('Daftar Placeholder Otomatis');
 
-        // Tab OCR di Buat SOAP mengarah ke endpoint otomatis upload-generate dan menyembunyikan form manual ketika tab OCR aktif
+        // Tab Upload Foto di Buat SOAP mengarah ke endpoint otomatis upload-generate dan tidak menerima PDF
         $this->get('/dokter/soap/create?template_id='.$template2->id.'&method=ocr')
             ->assertStatus(200)
-            ->assertSee(route('doctor.soap.upload-generate'));
+            ->assertSee(route('doctor.soap.upload-generate'))
+            ->assertSee('soap_documents[]');
 
-        // Upload formulir SOAP langsung mengekstrak, menyimpan, men-generate narasi AI, dan mengarahkan ke halaman review
-        $fakeForm = UploadedFile::fake()->create('formulir_soap.pdf', 12, 'application/pdf');
+        // PDF harus ditolak oleh validasi upload foto SOAP
+        $rejectedPdf = UploadedFile::fake()->create('formulir_soap.pdf', 12, 'application/pdf');
+        $this->post(route('doctor.soap.upload-generate'), [
+            'soap_documents' => [$rejectedPdf],
+            'preferred_ppt_template_id' => $template2->id,
+        ])->assertSessionHasErrors('soap_documents.0');
+
+        // Ekstrak multi-foto ke form (Menu Edit Form) harus menerima banyak foto dan menolak PDF
+        $photo1 = UploadedFile::fake()->image('soap_page_1.jpg', 800, 1200);
+        $photo2 = UploadedFile::fake()->image('soap_page_2.png', 800, 1200);
+        $this->postJson(route('doctor.soap.extract-ocr'), [
+            'soap_documents' => [$rejectedPdf],
+        ])->assertStatus(422);
+
+        $extractResponse = $this->postJson(route('doctor.soap.extract-ocr'), [
+            'soap_documents' => [$photo1, $photo2],
+        ]);
+        $extractResponse->assertStatus(200)
+            ->assertJsonPath('ok', true)
+            ->assertJsonCount(2, 'attachments');
+
+        // Upload banyak foto SOAP + gambar pemeriksaan langsung memproses dan menyimpan semua lampiran
+        $ekgPhoto = UploadedFile::fake()->image('ekg.png', 600, 400);
+        $clinicalPhoto = UploadedFile::fake()->image('usg.jpg', 600, 400);
         $uploadResponse = $this->post(route('doctor.soap.upload-generate'), [
-            'soap_document' => $fakeForm,
+            'soap_documents' => [
+                UploadedFile::fake()->image('soap_1.jpg', 800, 1200),
+                UploadedFile::fake()->image('soap_2.png', 800, 1200),
+            ],
+            'ekg_image' => $ekgPhoto,
+            'clinical_images' => [$clinicalPhoto],
             'preferred_ppt_template_id' => $template2->id,
         ]);
         $ocrSoap = SoapRecord::query()->latest('id')->firstOrFail();
         $uploadResponse->assertRedirect(route('doctor.soap.review', $ocrSoap));
         $this->assertSame(SoapRecord::INPUT_OCR, $ocrSoap->input_method);
         $this->assertSame($template2->id, $ocrSoap->preferred_ppt_template_id);
-        $this->assertSame(1, $ocrSoap->attachments()->count());
+        $this->assertSame(4, $ocrSoap->attachments()->count());
+        $this->assertSame(2, $ocrSoap->attachments()->where('attachment_type', 'soap_form')->count());
+        $this->assertSame(1, $ocrSoap->attachments()->where('attachment_type', 'ekg_image')->count());
+        $this->assertSame(1, $ocrSoap->attachments()->where('attachment_type', 'clinical_image')->count());
 
         $patient = Patient::query()->firstOrFail();
         $this->post(route('doctor.soap.store'), [

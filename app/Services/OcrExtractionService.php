@@ -157,6 +157,106 @@ class OcrExtractionService
         }
     }
 
+    /**
+     * Ekstrak dan gabungkan hasil OCR dari beberapa foto formulir SOAP sekaligus.
+     *
+     * @param  array<int, array{absolutePath: string, mimeType: string, originalName: string}>  $files
+     * @return array<string, mixed>
+     */
+    public function extractFromFiles(
+        array $files,
+        ?User $user = null,
+        ?SoapRecord $soapRecord = null
+    ): array {
+        if (count($files) === 0) {
+            throw new \InvalidArgumentException('Minimal satu foto SOAP harus diunggah.');
+        }
+
+        if (count($files) === 1) {
+            $single = $files[0];
+
+            return $this->extractFromFile(
+                absolutePath: $single['absolutePath'],
+                mimeType: $single['mimeType'],
+                originalName: $single['originalName'],
+                user: $user,
+                soapRecord: $soapRecord,
+            );
+        }
+
+        $scalarFields = [
+            'patient_name', 'medical_record_number', 'gender', 'age',
+            'address', 'religion', 'education_level', 'occupation',
+            'exam_date', 'department', 'anamnesis_type',
+            'general_condition', 'gcs', 'blood_pressure', 'heart_rate',
+            'temperature', 'respiratory_rate', 'oxygen_saturation',
+        ];
+
+        $mergedFields = [];
+        $rawTexts = [];
+        $lastMode = 'fallback';
+        $lastProvider = 'local';
+
+        foreach ($files as $file) {
+            $result = $this->extractFromFile(
+                absolutePath: $file['absolutePath'],
+                mimeType: $file['mimeType'],
+                originalName: $file['originalName'],
+                user: $user,
+                soapRecord: $soapRecord,
+            );
+
+            $lastMode = $result['mode'] ?? $lastMode;
+            $lastProvider = $result['provider'] ?? $lastProvider;
+
+            $raw = trim((string) ($result['raw_text'] ?? ''));
+            if ($raw !== '') {
+                $rawTexts[] = "--- {$file['originalName']} ---\n{$raw}";
+            }
+
+            $fields = is_array($result['fields'] ?? null) ? $result['fields'] : [];
+            foreach ($fields as $key => $value) {
+                if (is_array($value)) {
+                    $value = implode("\n", array_filter(array_map('strval', $value), fn (string $v): bool => trim($v) !== ''));
+                }
+                $trimmed = is_scalar($value) ? trim((string) $value) : '';
+                if ($trimmed === '') {
+                    if (! array_key_exists($key, $mergedFields)) {
+                        $mergedFields[$key] = '';
+                    }
+
+                    continue;
+                }
+
+                $existing = trim((string) ($mergedFields[$key] ?? ''));
+                if ($existing === '') {
+                    $mergedFields[$key] = $trimmed;
+
+                    continue;
+                }
+
+                if (in_array($key, $scalarFields, true)) {
+                    continue;
+                }
+
+                if (mb_strtolower($existing) === mb_strtolower($trimmed) || str_contains(mb_strtolower($existing), mb_strtolower($trimmed))) {
+                    continue;
+                }
+
+                $mergedFields[$key] = $existing."\n".$trimmed;
+            }
+        }
+
+        return [
+            'status' => 'success',
+            'mode' => $lastMode,
+            'provider' => $lastProvider,
+            'raw_text' => implode("\n\n", $rawTexts),
+            'fields' => $mergedFields,
+            'message' => count($files).' foto SOAP berhasil diekstrak dan digabungkan. Harap periksa kembali sebelum disimpan.',
+        ];
+    }
+
     public function parseSoapText(string $text): array
     {
         $normalized = str_replace(["\r\n", "\r"], "\n", $text);

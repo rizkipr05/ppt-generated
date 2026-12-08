@@ -15,14 +15,14 @@ class PptGeneratorServiceTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->tempDir = storage_path('app/private/test_ppt_' . uniqid());
+        $this->tempDir = storage_path('app/private/test_ppt_'.uniqid());
         mkdir($this->tempDir, 0755, true);
     }
 
     protected function tearDown(): void
     {
         if (is_dir($this->tempDir)) {
-            $files = glob($this->tempDir . '/*');
+            $files = glob($this->tempDir.'/*');
             if (is_array($files)) {
                 foreach ($files as $file) {
                     @unlink($file);
@@ -42,17 +42,17 @@ class PptGeneratorServiceTest extends TestCase
         $generator = app(PptGeneratorService::class);
 
         // 1. Template Morning Report 2 (12 Slide)
-        $tpl12 = $this->tempDir . '/template_12.pptx';
+        $tpl12 = $this->tempDir.'/template_12.pptx';
         $meta12 = $builder->buildTemplateStandard12($tpl12, 'RSUD Harapan Medika');
         $this->assertSame(12, $meta12['slide_count']);
 
         // 2. Contoh Lengkap Morning Report (15 Slide)
-        $tpl15 = $this->tempDir . '/template_15.pptx';
+        $tpl15 = $this->tempDir.'/template_15.pptx';
         $meta15 = $builder->buildTemplateComplete15($tpl15, 'RSUD Harapan Medika');
         $this->assertSame(15, $meta15['slide_count']);
 
         // Sample slot image (EKG) and extra image
-        $ekgImg = $this->tempDir . '/ekg.png';
+        $ekgImg = $this->tempDir.'/ekg.png';
         $img = imagecreatetruecolor(300, 180);
         imagefill($img, 0, 0, imagecolorallocate($img, 240, 248, 255));
         imagepng($img, $ekgImg);
@@ -136,12 +136,12 @@ class PptGeneratorServiceTest extends TestCase
             'dx_complication_edu' => 'Menjaga area kulit kering',
         ];
 
-        $out12 = $this->tempDir . '/out_12.pptx';
+        $out12 = $this->tempDir.'/out_12.pptx';
         $res12 = $generator->generateFromData($tpl12, $out12, $data);
         $this->assertSame(12, $res12['slide_count']);
         $this->assertValidPptxArchive($out12, 'Ny. Contoh Fiktif', 'DM Hiperglikemi', false);
 
-        $out15 = $this->tempDir . '/out_15.pptx';
+        $out15 = $this->tempDir.'/out_15.pptx';
         $res15 = $generator->generateFromData($tpl15, $out15, $data, [
             ['path' => $ekgImg, 'caption' => 'EKG IGD', 'slot' => 'ekg_image'],
         ]);
@@ -172,10 +172,10 @@ class PptGeneratorServiceTest extends TestCase
         /** @var PptGeneratorService $generator */
         $generator = app(PptGeneratorService::class);
 
-        $rawTemplate = $this->tempDir . '/shell_only_template.pptx';
+        $rawTemplate = $this->tempDir.'/shell_only_template.pptx';
         $builder->buildTemplateStandard12($rawTemplate, 'RS Contoh');
 
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
         $zip->open($rawTemplate);
         for ($i = 1; $i <= 12; $i++) {
             $xml = $zip->getFromName("ppt/slides/slide{$i}.xml");
@@ -189,7 +189,7 @@ class PptGeneratorServiceTest extends TestCase
         $inspection = $generator->inspectTemplate($rawTemplate);
         $this->assertSame([], $inspection['detected_placeholders']);
 
-        $outputPath = $this->tempDir . '/generated_shell_mode.pptx';
+        $outputPath = $this->tempDir.'/generated_shell_mode.pptx';
         $result = $generator->generateFromData($rawTemplate, $outputPath, [
             'hospital_name' => 'RSUD Harapan Medika',
             'report_title' => 'MORNING REPORT',
@@ -212,7 +212,7 @@ class PptGeneratorServiceTest extends TestCase
 
     private function assertValidPptxArchive(string $pptxPath, string $expectedPatient, string $expectedDx, bool $expectImage): void
     {
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
         $this->assertTrue($zip->open($pptxPath) === true);
 
         $foundPatient = false;
@@ -229,7 +229,7 @@ class PptGeneratorServiceTest extends TestCase
             }
             if (str_ends_with($name, '.xml') || str_ends_with($name, '.rels')) {
                 $xml = (string) $zip->getFromIndex($i);
-                $dom = new DOMDocument();
+                $dom = new DOMDocument;
                 $this->assertTrue(@$dom->loadXML($xml), "XML tidak valid pada {$name}");
                 if (str_starts_with($name, 'ppt/slides/slide')) {
                     $this->assertDoesNotMatchRegularExpression('/\{\{[a-zA-Z0-9_]+\}\}/', $xml, "Placeholder tertinggal pada {$name}");
@@ -250,5 +250,64 @@ class PptGeneratorServiceTest extends TestCase
         if ($expectImage) {
             $this->assertTrue($hasImage, 'Gambar klinis slot harus disematkan ke ppt/media/.');
         }
+    }
+
+    public function test_unslotted_clinical_images_fill_empty_exam_slots_first_before_appending_slide(): void
+    {
+        $tmpDir = sys_get_temp_dir().'/ppt_fallback_slot_'.uniqid();
+        mkdir($tmpDir, 0777, true);
+
+        $templatePath = $tmpDir.'/standard12.pptx';
+        $outputSinglePath = $tmpDir.'/output_single.pptx';
+        $outputOverflowPath = $tmpDir.'/output_overflow.pptx';
+        $imgPath = $tmpDir.'/exam.png';
+
+        $im = imagecreatetruecolor(200, 120);
+        imagepng($im, $imgPath);
+        imagedestroy($im);
+
+        $builder = app(DefaultPptTemplateBuilder::class);
+        $builder->buildTemplateStandard12($templatePath, 'RS Demo');
+
+        $svc = app(PptGeneratorService::class);
+
+        // 1 foto unslotted pada Template 12 Slide harus masuk ke Slide 6 (slot lab_blood_image), bukan bikin slide baru
+        $singleRes = $svc->generateFromData(
+            $templatePath,
+            $outputSinglePath,
+            ['patient_name' => 'Pasien Uji', 'dx_primary_name' => 'Pneumonia'],
+            [
+                ['path' => $imgPath, 'caption' => 'Hasil Lab', 'slot' => null],
+            ]
+        );
+
+        $this->assertSame(12, $singleRes['slide_count']);
+        $singlePreview = $svc->extractPreviewSlides($outputSinglePath);
+        $slide6Images = array_filter($singlePreview['slides'][5]['elements'], fn ($el) => ($el['type'] ?? '') === 'image');
+        $this->assertCount(1, $slide6Images);
+
+        // Jika slot template sudah penuh (2 slot pada Template 12 Slide), barulah sisa gambar dibuatkan slide lampiran
+        $overflowRes = $svc->generateFromData(
+            $templatePath,
+            $outputOverflowPath,
+            ['patient_name' => 'Pasien Uji', 'dx_primary_name' => 'Pneumonia'],
+            [
+                ['path' => $imgPath, 'caption' => 'Lab Darah', 'slot' => null],
+                ['path' => $imgPath, 'caption' => 'Lab Urin', 'slot' => null],
+                ['path' => $imgPath, 'caption' => 'EKG', 'slot' => 'ekg_image'],
+            ]
+        );
+
+        $this->assertSame(13, $overflowRes['slide_count']);
+        $overflowPreview = $svc->extractPreviewSlides($outputOverflowPath);
+        $lastSlide = end($overflowPreview['slides']);
+        $imagesOnLastSlide = array_filter($lastSlide['elements'], fn ($el) => ($el['type'] ?? '') === 'image');
+        $this->assertCount(1, $imagesOnLastSlide);
+
+        @unlink($templatePath);
+        @unlink($outputSinglePath);
+        @unlink($outputOverflowPath);
+        @unlink($imgPath);
+        @rmdir($tmpDir);
     }
 }
