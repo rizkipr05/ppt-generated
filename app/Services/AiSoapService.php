@@ -33,13 +33,27 @@ class AiSoapService
         ]);
 
         $payload = $this->buildClinicalPayload($soapRecord);
+        $fallbackEnabled = (bool) $this->settings->get('ai_fallback_enabled', config('ai_soap.ai.fallback_enabled', true));
+        $fallbackNotice = null;
 
         try {
-            $result = $forceFallback
-                ? $this->generateDeterministicFallback($payload)
-                : $this->generateFromPayload($payload);
+            if ($forceFallback) {
+                $result = $this->generateDeterministicFallback($payload);
+            } else {
+                try {
+                    $result = $this->generateFromPayload($payload);
+                } catch (Throwable $aiError) {
+                    if (! $fallbackEnabled) {
+                        throw $aiError;
+                    }
 
-            return DB::transaction(function () use ($soapRecord, $detail, $actor, $result, $payload, $isRegenerate): SoapRecord {
+                    $fallbackNotice = $aiError->getMessage();
+                    $result = $this->generateDeterministicFallback($payload);
+                    $result['provider'] = 'clinical-formatter-fallback (auto)';
+                }
+            }
+
+            return DB::transaction(function () use ($soapRecord, $detail, $actor, $result, $payload, $isRegenerate, $fallbackNotice): SoapRecord {
                 $detail->update([
                     'ai_subjective' => $result['subjective'],
                     'ai_objective' => $result['objective'],
@@ -81,7 +95,9 @@ class AiSoapService
                         'missing_fields' => $result['missing_fields'],
                     ],
                     'notes' => $result['status'] === 'fallback'
-                        ? 'Diproses menggunakan penyusun klinis fallback (API Key AI belum diisi).'
+                        ? ($fallbackNotice
+                            ? 'Layanan AI sedang sibuk/terkendala ('.$fallbackNotice.'). Narasi disusun otomatis menggunakan mode lokal agar tetap bisa langsung direview & dibuat PPTX.'
+                            : 'Diproses menggunakan penyusun klinis fallback (mode lokal).')
                         : 'Narasi medis Morning Report disusun oleh AI ('.$result['provider'].' / '.$result['model'].').',
                 ]);
 
@@ -207,17 +223,26 @@ class AiSoapService
                 $request = $request->withHeaders(['x-goog-api-key' => $apiKey]);
             }
 
-            $response = $request->post($geminiUrl, [
-                'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
-                'contents' => [['parts' => [['text' => $userMessage]]]],
-                'generationConfig' => [
-                    'temperature' => 0.15,
-                    'responseMimeType' => 'application/json',
-                ],
-            ]);
+            $response = null;
+            for ($attempt = 1; $attempt <= 2; $attempt++) {
+                $response = $request->post($geminiUrl, [
+                    'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
+                    'contents' => [['parts' => [['text' => $userMessage]]]],
+                    'generationConfig' => [
+                        'temperature' => 0.15,
+                        'responseMimeType' => 'application/json',
+                    ],
+                ]);
+
+                if ($response->successful() || ! in_array($response->status(), [429, 503], true) || $attempt === 2) {
+                    break;
+                }
+
+                usleep(400000);
+            }
 
             if (! $response->successful()) {
-                throw new \RuntimeException('Gemini API gagal (HTTP '.$response->status().'): '.$response->body());
+                throw new \RuntimeException($this->formatGeminiErrorMessage($response->status(), $response->body()));
             }
 
             $json = $response->json();
@@ -738,5 +763,23 @@ class AiSoapService
                 ? array_replace_recursive($fallback['morning_report_structured'], $decoded['morning_report_structured'])
                 : $fallback['morning_report_structured'],
         ];
+    }
+
+    protected function formatGeminiErrorMessage(int $status, string $body): string
+    {
+        if ($status === 503) {
+            return 'Server Google Gemini sedang sibuk sementara (HTTP 503). Silakan coba ulang beberapa saat lagi.';
+        }
+
+        if ($status === 429) {
+            return 'Batas permintaan Google Gemini tercapai sementara (HTTP 429). Silakan coba ulang beberapa saat lagi.';
+        }
+
+        $decoded = json_decode($body, true);
+        $apiMessage = is_array($decoded) ? trim((string) data_get($decoded, 'error.message', '')) : '';
+
+        return $apiMessage !== ''
+            ? "Gemini API gagal (HTTP {$status}): {$apiMessage}"
+            : "Gemini API gagal (HTTP {$status}).";
     }
 }

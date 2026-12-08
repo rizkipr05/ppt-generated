@@ -88,6 +88,13 @@
                     </form>
                 </div>
             </x-alert>
+        @elseif(($soapRecord->ai_structured_json['mode'] ?? null) === 'fallback' && $soapRecord->status === 'waiting_review')
+            <div class="px-3.5 py-2.5 rounded-[10px] bg-blue-50/80 border border-blue-200 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                    <i data-lucide="info" class="w-4 h-4 text-[#2563EB] shrink-0"></i>
+                    <span>Narasi disusun otomatis menggunakan <strong>Mode Lokal</strong> karena server AI sedang sibuk/belum aktif. Anda tetap dapat langsung klik <strong>Setujui &amp; Buat PPTX</strong>.</span>
+                </div>
+            </div>
         @endif
 
         {{-- Info Ringkas Kolom Belum Terisi --}}

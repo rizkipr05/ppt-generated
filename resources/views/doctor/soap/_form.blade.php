@@ -29,31 +29,54 @@
 })" class="space-y-4">
 
     @if($isCreate)
-        {{-- Top Bar: Mode Input + Contoh Kasus Cepat --}}
-        <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="saas-card p-1.5 inline-flex flex-wrap gap-1">
+        {{-- Top Bar: Pilihan Cara Input SOAP yang Jelas & Ramah Pengguna --}}
+        <div class="space-y-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <button type="button" @click="setTab('manual')"
-                        :class="tab === 'manual' ? 'bg-[#2563EB] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'"
-                        class="px-3.5 py-1.5 rounded-[8px] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer">
-                    <i data-lucide="file-pen-line" class="w-4 h-4"></i> Input Manual SOAP
+                        :class="tab === 'manual' ? 'border-[#2563EB] bg-blue-50/70 ring-2 ring-[#2563EB]/15' : 'border-[#E2E8F0] bg-white hover:border-slate-300'"
+                        class="p-3 rounded-[12px] border text-left transition-all cursor-pointer flex items-start gap-3">
+                    <span :class="tab === 'manual' ? 'bg-[#2563EB] text-white' : 'bg-slate-100 text-slate-600'"
+                          class="w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 transition-colors">
+                        <i data-lucide="file-pen-line" class="w-4 h-4"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <p class="text-xs sm:text-sm font-bold text-[#1E293B]">Input Manual SOAP</p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">Isi formulir bertahap langkah demi langkah</p>
+                    </div>
                 </button>
+
                 <button type="button" @click="setTab('notes')"
-                        :class="tab === 'notes' ? 'bg-[#2563EB] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'"
-                        class="px-3.5 py-1.5 rounded-[8px] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer">
-                    <i data-lucide="clipboard-paste" class="w-4 h-4"></i> Tempel Catatan HP
+                        :class="tab === 'notes' ? 'border-[#2563EB] bg-blue-50/70 ring-2 ring-[#2563EB]/15' : 'border-[#E2E8F0] bg-white hover:border-slate-300'"
+                        class="p-3 rounded-[12px] border text-left transition-all cursor-pointer flex items-start gap-3">
+                    <span :class="tab === 'notes' ? 'bg-[#2563EB] text-white' : 'bg-slate-100 text-slate-600'"
+                          class="w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 transition-colors">
+                        <i data-lucide="clipboard-paste" class="w-4 h-4"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <p class="text-xs sm:text-sm font-bold text-[#1E293B]">Tempel Catatan HP</p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">Copy-paste catatan dari WhatsApp / Notes</p>
+                    </div>
                 </button>
+
                 <button type="button" @click="setTab('ocr')"
-                        :class="tab === 'ocr' ? 'bg-[#2563EB] text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'"
-                        class="px-3.5 py-1.5 rounded-[8px] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer">
-                    <i data-lucide="image-plus" class="w-4 h-4"></i> Upload Foto
+                        :class="tab === 'ocr' ? 'border-[#2563EB] bg-blue-50/70 ring-2 ring-[#2563EB]/15' : 'border-[#E2E8F0] bg-white hover:border-slate-300'"
+                        class="p-3 rounded-[12px] border text-left transition-all cursor-pointer flex items-start gap-3">
+                    <span :class="tab === 'ocr' ? 'bg-[#2563EB] text-white' : 'bg-slate-100 text-slate-600'"
+                          class="w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 transition-colors">
+                        <i data-lucide="image-plus" class="w-4 h-4"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <p class="text-xs sm:text-sm font-bold text-[#1E293B]">Upload Foto</p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">Unggah banyak foto SOAP &amp; hasil pemeriksaan</p>
+                    </div>
                 </button>
             </div>
 
-            <div class="flex items-center gap-1.5 text-xs">
-                <span class="text-slate-500 hidden sm:inline">Contoh cepat:</span>
-                <button type="button" @click="fillPresetCase('case1')" class="btn-secondary text-xs py-1.5 px-2.5">Kasus 1</button>
-                <button type="button" @click="fillPresetCase('case2')" class="btn-secondary text-xs py-1.5 px-2.5">Kasus 2</button>
-                <button type="button" @click="fillPresetCase('case3')" class="btn-secondary text-xs py-1.5 px-2.5">Kasus 3</button>
+            <div class="flex flex-wrap items-center justify-end gap-1.5 text-xs">
+                <span class="text-slate-500">Isi contoh cepat:</span>
+                <button type="button" @click="fillPresetCase('case1')" class="btn-secondary text-[11px] py-1 px-2.5">Kasus 1</button>
+                <button type="button" @click="fillPresetCase('case2')" class="btn-secondary text-[11px] py-1 px-2.5">Kasus 2</button>
+                <button type="button" @click="fillPresetCase('case3')" class="btn-secondary text-[11px] py-1 px-2.5">Kasus 3</button>
             </div>
         </div>
 
@@ -93,11 +116,11 @@
         {{-- Mode 3: Upload Banyak Foto (OCR) + Edit Form + Upload Gambar Pemeriksaan --}}
         <div x-show="tab === 'ocr'" x-cloak>
             <x-card title="Upload Foto Catatan SOAP" subtitle="Mendukung banyak foto sekaligus (JPG, JPEG, PNG — Maks. {{ $maxUploadMb }} MB/foto). PDF tidak didukung.">
-                <form x-ref="ocrAutoForm" method="POST" action="{{ route('doctor.soap.upload-generate') }}" enctype="multipart/form-data" class="space-y-4">
+                <form x-ref="ocrAutoForm" method="POST" action="{{ route('doctor.soap.upload-generate') }}" enctype="multipart/form-data" class="space-y-4 w-full">
                     @csrf
                     <input type="hidden" name="preferred_ppt_template_id" value="{{ $selectedTemplate?->id ?? $selectedTemplateId }}">
 
-                    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                    <div class="w-full grid grid-cols-1 lg:grid-cols-12 gap-4">
                         {{-- Dropzone Multi-Foto --}}
                         <div class="lg:col-span-5">
                             <div @dragover.prevent="dragging = true"
@@ -137,6 +160,7 @@
                             <div x-show="selectedFiles.length > 0" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                                 <template x-for="(item, idx) in selectedFiles" :key="item.url">
                                     <div class="relative group rounded-[10px] border border-slate-200 bg-white p-1.5 shadow-2xs">
+                                        <span class="absolute top-2.5 left-2.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-semibold" x-text="'Foto ' + (idx + 1)"></span>
                                         <button type="button" @click="removeOcrFile(idx)"
                                                 title="Hapus foto ini"
                                                 class="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow hover:bg-rose-700 cursor-pointer z-10">
@@ -157,27 +181,59 @@
                     <div class="rounded-[12px] border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
                         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
                             <div>
-                                <h4 class="text-xs font-bold text-[#1E293B]">Upload Gambar Pemeriksaan Penunjang (Opsional)</h4>
+                                <h4 class="text-xs font-bold text-[#1E293B]">Upload Gambar Pemeriksaan Penunjang</h4>
                                 <p class="text-[11px] text-slate-500" x-text="hasFourExamSlots ? 'PPT 1 (15 Slide) memiliki 4 tempat upload gambar pemeriksaan (Lab Darah, Lab Urinalisa, EKG, CXR) yang masuk ke masing-masing slide.' : 'PPT 2 (12 Slide) memiliki 2 tempat upload gambar pemeriksaan (Lab Darah & Lab Urinalisa) yang masuk ke masing-masing slide.'"></p>
                             </div>
                         </div>
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3" :class="hasFourExamSlots ? 'lg:grid-cols-4' : 'lg:grid-cols-2'">
-                            <div class="bg-white rounded-[10px] border border-slate-200 p-2.5">
-                                <label class="saas-label">1. Foto Lab Darah &amp; Kimia</label>
-                                <input type="file" name="lab_blood_image" x-ref="ocrLabBlood" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            <div class="bg-white rounded-[10px] border border-slate-200 p-2.5 flex flex-col justify-between gap-2">
+                                <div>
+                                    <label class="saas-label">1. Foto Lab Darah &amp; Kimia <span class="text-[10px] font-normal text-slate-400">(Slide 6)</span></label>
+                                    <input type="file" name="lab_blood_image" x-ref="ocrLabBlood" @change="previewExamImage('lab_blood', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                                </div>
+                                <template x-if="examPreviews.lab_blood">
+                                    <div class="relative rounded-lg border border-slate-200 p-1 bg-slate-50">
+                                        <button type="button" @click="clearExamImage('lab_blood', 'ocrLabBlood')" class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow cursor-pointer">&times;</button>
+                                        <img :src="examPreviews.lab_blood" alt="Preview Lab Darah" class="w-full h-20 object-cover rounded">
+                                    </div>
+                                </template>
                             </div>
-                            <div class="bg-white rounded-[10px] border border-slate-200 p-2.5">
-                                <label class="saas-label">2. Foto Lab Urinalisa</label>
-                                <input type="file" name="lab_urine_image" x-ref="ocrLabUrine" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            <div class="bg-white rounded-[10px] border border-slate-200 p-2.5 flex flex-col justify-between gap-2">
+                                <div>
+                                    <label class="saas-label">2. Foto Lab Urinalisa <span class="text-[10px] font-normal text-slate-400">(Slide 7)</span></label>
+                                    <input type="file" name="lab_urine_image" x-ref="ocrLabUrine" @change="previewExamImage('lab_urine', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                                </div>
+                                <template x-if="examPreviews.lab_urine">
+                                    <div class="relative rounded-lg border border-slate-200 p-1 bg-slate-50">
+                                        <button type="button" @click="clearExamImage('lab_urine', 'ocrLabUrine')" class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow cursor-pointer">&times;</button>
+                                        <img :src="examPreviews.lab_urine" alt="Preview Lab Urinalisa" class="w-full h-20 object-cover rounded">
+                                    </div>
+                                </template>
                             </div>
-                            <div x-show="hasFourExamSlots" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5">
-                                <label class="saas-label">3. Foto EKG</label>
-                                <input type="file" name="ekg_image" x-ref="ocrEkg" :disabled="!hasFourExamSlots" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            <div x-show="hasFourExamSlots" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5 flex flex-col justify-between gap-2">
+                                <div>
+                                    <label class="saas-label">3. Foto EKG <span class="text-[10px] font-normal text-slate-400">(Slide 8)</span></label>
+                                    <input type="file" name="ekg_image" x-ref="ocrEkg" :disabled="!hasFourExamSlots" @change="previewExamImage('ekg', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                                </div>
+                                <template x-if="examPreviews.ekg">
+                                    <div class="relative rounded-lg border border-slate-200 p-1 bg-slate-50">
+                                        <button type="button" @click="clearExamImage('ekg', 'ocrEkg')" class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow cursor-pointer">&times;</button>
+                                        <img :src="examPreviews.ekg" alt="Preview EKG" class="w-full h-20 object-cover rounded">
+                                    </div>
+                                </template>
                             </div>
-                            <div x-show="hasFourExamSlots" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5">
-                                <label class="saas-label">4. Foto CXR / Rontgen Toraks</label>
-                                <input type="file" name="cxr_image" x-ref="ocrCxr" :disabled="!hasFourExamSlots" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            <div x-show="hasFourExamSlots" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5 flex flex-col justify-between gap-2">
+                                <div>
+                                    <label class="saas-label">4. Foto CXR / Rontgen Toraks <span class="text-[10px] font-normal text-slate-400">(Slide 9)</span></label>
+                                    <input type="file" name="cxr_image" x-ref="ocrCxr" :disabled="!hasFourExamSlots" @change="previewExamImage('cxr', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                                </div>
+                                <template x-if="examPreviews.cxr">
+                                    <div class="relative rounded-lg border border-slate-200 p-1 bg-slate-50">
+                                        <button type="button" @click="clearExamImage('cxr', 'ocrCxr')" class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow cursor-pointer">&times;</button>
+                                        <img :src="examPreviews.cxr" alt="Preview CXR" class="w-full h-20 object-cover rounded">
+                                    </div>
+                                </template>
                             </div>
                         </div>
                     </div>
@@ -600,33 +656,33 @@
                         <input type="hidden" name="physical_examination" id="field_physical_examination" value="{{ old('physical_examination', $detail?->physical_examination) }}">
                     </div>
 
-                    {{-- Accordion Pemeriksaan Penunjang (Lab / EKG / CXR) --}}
+                    {{-- Accordion Pemeriksaan Penunjang (Disesuaikan dengan Slide Template PPT) --}}
                     <div class="rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC]">
                         <button type="button" @click="showLabSection = !showLabSection"
                                 class="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-700 cursor-pointer">
-                            <span>Pemeriksaan Penunjang: Lab Darah, Urin, EKG, Foto Toraks (Opsional)</span>
+                            <span x-text="hasFourExamSlots ? 'Pemeriksaan Penunjang: Lab Darah, Urin, EKG, Foto Toraks — 4 Slide' : 'Pemeriksaan Penunjang: Lab Darah & Lab Urinalisa — 2 Slide'"></span>
                             <span class="text-[#2563EB]" x-text="showLabSection ? 'Sembunyikan ▲' : 'Buka Input Penunjang ▼'"></span>
                         </button>
                         <div x-show="showLabSection" x-cloak class="p-3.5 pt-1 border-t border-[#E2E8F0] bg-white grid grid-cols-1 md:grid-cols-2 gap-3">
                             <div>
-                                <label class="saas-label">Lab Darah &amp; Kimia</label>
+                                <label class="saas-label">1. Lab Darah &amp; Kimia <span class="text-[10px] font-normal text-slate-400">(Slide 6)</span></label>
                                 <textarea name="lab_blood" id="field_lab_blood" rows="2" class="saas-input text-xs">{{ old('lab_blood', $detail?->lab_blood) }}</textarea>
                                 <input type="file" name="lab_blood_image" x-ref="manualLabBlood" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
                             <div>
-                                <label class="saas-label">Lab Urinalisa</label>
+                                <label class="saas-label">2. Lab Urinalisa <span class="text-[10px] font-normal text-slate-400">(Slide 7)</span></label>
                                 <textarea name="lab_urine" id="field_lab_urine" rows="2" class="saas-input text-xs">{{ old('lab_urine', $detail?->lab_urine) }}</textarea>
                                 <input type="file" name="lab_urine_image" x-ref="manualLabUrine" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
-                            <div>
-                                <label class="saas-label">EKG</label>
-                                <textarea name="ekg_findings" id="field_ekg_findings" rows="2" class="saas-input text-xs">{{ old('ekg_findings', $detail?->ekg_findings) }}</textarea>
-                                <input x-show="hasFourExamSlots" x-cloak :disabled="!hasFourExamSlots" type="file" name="ekg_image" x-ref="manualEkg" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            <div x-show="hasFourExamSlots" x-cloak>
+                                <label class="saas-label">3. EKG <span class="text-[10px] font-normal text-slate-400">(Slide 8)</span></label>
+                                <textarea name="ekg_findings" id="field_ekg_findings" :disabled="!hasFourExamSlots" rows="2" class="saas-input text-xs">{{ old('ekg_findings', $detail?->ekg_findings) }}</textarea>
+                                <input :disabled="!hasFourExamSlots" type="file" name="ekg_image" x-ref="manualEkg" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
-                            <div>
-                                <label class="saas-label">CXR / Rontgen Toraks</label>
-                                <textarea name="cxr_findings" id="field_cxr_findings" rows="2" class="saas-input text-xs">{{ old('cxr_findings', $detail?->cxr_findings) }}</textarea>
-                                <input x-show="hasFourExamSlots" x-cloak :disabled="!hasFourExamSlots" type="file" name="cxr_image" x-ref="manualCxr" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
+                            <div x-show="hasFourExamSlots" x-cloak>
+                                <label class="saas-label">4. CXR / Rontgen Toraks <span class="text-[10px] font-normal text-slate-400">(Slide 9)</span></label>
+                                <textarea name="cxr_findings" id="field_cxr_findings" :disabled="!hasFourExamSlots" rows="2" class="saas-input text-xs">{{ old('cxr_findings', $detail?->cxr_findings) }}</textarea>
+                                <input :disabled="!hasFourExamSlots" type="file" name="cxr_image" x-ref="manualCxr" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-1 py-1">
                             </div>
                             <div class="md:col-span-2">
                                 <label class="saas-label">Penunjang Lainnya</label>
@@ -738,7 +794,7 @@
         </div>
 
         {{-- Sticky/Clean Bottom Action Bar --}}
-        <div class="saas-card px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="sticky bottom-3 z-20 saas-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg border border-slate-200/90 bg-white/95 backdrop-blur">
             <a href="{{ route('doctor.soap.index') }}" class="btn-secondary text-xs">Batal</a>
             <div class="flex flex-wrap items-center gap-2.5">
                 <button type="submit" name="action" value="draft"
@@ -798,6 +854,12 @@ function soapFormManager(config) {
         ],
         dragging: false,
         selectedFiles: [],
+        examPreviews: {
+            lab_blood: null,
+            lab_urine: null,
+            ekg: null,
+            cxr: null,
+        },
         uploading: false,
         extractingOcr: false,
         progress: 0,
@@ -1272,6 +1334,30 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
             const dt = new DataTransfer();
             this.selectedFiles.forEach((item) => dt.items.add(item.file));
             this.$refs.ocrInput.files = dt.files;
+        },
+        previewExamImage(key, e) {
+            const file = e.target.files?.[0];
+            if (this.examPreviews[key]) {
+                URL.revokeObjectURL(this.examPreviews[key]);
+                this.examPreviews[key] = null;
+            }
+            if (!file) return;
+            if (!['image/jpeg', 'image/png'].includes(file.type) && !/\.(jpg|jpeg|png)$/i.test(file.name)) {
+                this.ocrError = true;
+                this.ocrMessage = 'Gambar pemeriksaan harus berupa foto JPG, JPEG, atau PNG.';
+                e.target.value = '';
+                return;
+            }
+            this.examPreviews[key] = URL.createObjectURL(file);
+        },
+        clearExamImage(key, refName) {
+            if (this.examPreviews[key]) {
+                URL.revokeObjectURL(this.examPreviews[key]);
+                this.examPreviews[key] = null;
+            }
+            if (this.$refs[refName]) {
+                this.$refs[refName].value = '';
+            }
         },
         syncExamImagesToManualForm() {
             if (typeof DataTransfer === 'undefined') return;
