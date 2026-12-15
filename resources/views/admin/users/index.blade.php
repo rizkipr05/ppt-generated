@@ -1,5 +1,5 @@
 <x-layouts.app title="Manajemen Pengguna" subtitle="Kelola akun Administrator dan Dokter">
-    <div x-data="{ resetModalOpen: false, resetUrl: '', resetName: '' }">
+    <div x-data="{ resetModalOpen: false, resetUrl: '', resetName: '', newPassword: '', newPasswordConfirmation: '', showNewPassword: false, showNewPasswordConfirmation: false }">
         <x-card>
             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-5">
                 <form method="GET" action="{{ route('admin.users.index') }}" class="flex flex-wrap items-center gap-2.5 flex-1">
@@ -88,7 +88,7 @@
                                             <a href="{{ route('admin.users.edit', $item) }}" class="btn-secondary py-1.5 px-2.5 text-xs">Edit</a>
 
                                             <button type="button"
-                                                    @click="resetModalOpen = true; resetUrl = '{{ route('admin.users.reset-password', $item) }}'; resetName = '{{ addslashes($item->name) }}'"
+                                                    @click="resetModalOpen = true; resetUrl = '{{ route('admin.users.reset-password', $item) }}'; resetName = '{{ addslashes($item->name) }}'; newPassword = ''; newPasswordConfirmation = ''; showNewPassword = false; showNewPasswordConfirmation = false;"
                                                     class="btn-secondary py-1.5 px-2.5 text-xs">
                                                 Reset PW
                                             </button>
@@ -170,18 +170,35 @@
                         <div class="space-y-3 pt-1">
                             <div>
                                 <label class="saas-label">Kata Sandi Baru (min. 8 karakter)</label>
-                                <input type="password" name="new_password" required minlength="8" class="saas-input" placeholder="Masukkan kata sandi baru">
+                                <div class="relative">
+                                    <input :type="showNewPassword ? 'text' : 'password'" name="new_password" x-model="newPassword" autocomplete="new-password" required minlength="8" class="saas-input pr-24 @error('new_password') border-rose-400 @enderror" placeholder="Masukkan kata sandi baru">
+                                    <button type="button" @click="showNewPassword = !showNewPassword"
+                                            class="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-[6px] transition-colors">
+                                        <span x-text="showNewPassword ? 'Sembunyikan' : 'Lihat'"></span>
+                                    </button>
+                                </div>
+                                @error('new_password')
+                                    <p class="mt-1 text-xs text-rose-600">{{ $message }}</p>
+                                @enderror
                             </div>
                             <div>
                                 <label class="saas-label">Konfirmasi Kata Sandi Baru</label>
-                                <input type="password" name="new_password_confirmation" required minlength="8" class="saas-input" placeholder="Ulangi kata sandi baru">
+                                <div class="relative">
+                                    <input :type="showNewPasswordConfirmation ? 'text' : 'password'" name="new_password_confirmation" x-model="newPasswordConfirmation" autocomplete="new-password" required minlength="8" class="saas-input pr-24" :class="newPasswordConfirmation.length > 0 && newPassword !== newPasswordConfirmation ? 'border-rose-400' : ''" placeholder="Ulangi kata sandi baru">
+                                    <button type="button" @click="showNewPasswordConfirmation = !showNewPasswordConfirmation"
+                                            class="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-[6px] transition-colors">
+                                        <span x-text="showNewPasswordConfirmation ? 'Sembunyikan' : 'Lihat'"></span>
+                                    </button>
+                                </div>
+                                <p x-cloak x-show="newPasswordConfirmation.length > 0 && newPassword !== newPasswordConfirmation" class="mt-1 text-xs text-rose-600">Konfirmasi kata sandi baru belum cocok.</p>
+                                <p x-cloak x-show="newPasswordConfirmation.length > 0 && newPassword === newPasswordConfirmation" class="mt-1 text-xs text-emerald-600">Konfirmasi kata sandi baru cocok.</p>
                             </div>
                         </div>
                     </div>
 
                     <div class="bg-[#F8FAFC] border-t border-[#E2E8F0] px-6 py-3.5 rounded-b-[16px] flex items-center justify-end gap-2.5">
                         <button type="button" @click="resetModalOpen = false" class="btn-secondary text-xs sm:text-sm">Batal</button>
-                        <button type="submit" class="btn-primary text-xs sm:text-sm">Simpan Kata Sandi</button>
+                        <button type="submit" class="btn-primary text-xs sm:text-sm" :disabled="newPasswordConfirmation.length > 0 && newPassword !== newPasswordConfirmation">Simpan Kata Sandi</button>
                     </div>
                 </form>
             </div>

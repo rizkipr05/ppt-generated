@@ -35,23 +35,8 @@ class PptTemplateSeeder extends Seeder
             ]
         );
 
-        $standardRel = 'ppt_templates/template-morning-report-2-standar-12.pptx';
-        $standardMeta = $builder->buildTemplateStandard12(Storage::disk('local')->path($standardRel), $hospitalName);
-
-        PptTemplate::query()->updateOrCreate(
-            ['file_path' => $standardRel],
-            [
-                'name' => 'Template 2 — Morning Report Standar (12 Slide)',
-                'description' => 'Template 12 slide ringkas: Identitas, Subjektif, Objektif TTV & 4 Regio, Lab Darah, Urinalisa, Tabel Masalah, Tabel Assessment & Planning (Dx Utama & Dx Sekunder), dan Penutup.',
-                'hospital_name' => $hospitalName,
-                'file_name' => 'template-morning-report-2-standar-12.pptx',
-                'file_size' => $standardMeta['file_size'],
-                'slide_count' => $standardMeta['slide_count'],
-                'detected_placeholders' => $standardMeta['detected_placeholders'],
-                'is_active' => false,
-                'is_default' => true,
-                'uploaded_by' => $admin?->id,
-            ]
-        );
+        $legacyRel = 'ppt_templates/template-morning-report-2-standar-12.pptx';
+        PptTemplate::query()->where('file_path', $legacyRel)->delete();
+        Storage::disk('local')->delete($legacyRel);
     }
 }

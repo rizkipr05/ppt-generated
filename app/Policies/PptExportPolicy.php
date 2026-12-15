@@ -17,4 +17,15 @@ class PptExportPolicy
             && $user->doctor !== null
             && (int) $pptExport->soapRecord?->doctor_id === (int) $user->doctor->id;
     }
+
+    public function delete(User $user, PptExport $pptExport): bool
+    {
+        if ($user->isAdmin()) {
+            return true;
+        }
+
+        return $user->isDoctor()
+            && $user->doctor !== null
+            && (int) $pptExport->soapRecord?->doctor_id === (int) $user->doctor->id;
+    }
 }

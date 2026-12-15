@@ -41,6 +41,7 @@
                 </div>
                 <div :class="sidebarCollapsed ? 'lg:hidden' : ''" class="min-w-0">
                     <p class="text-sm font-bold text-[#1E293B] truncate">AI SOAP</p>
+                    
                 </div>
             </a>
             <button type="button" @click="sidebarCollapsed = true"
@@ -112,6 +113,9 @@
                 @endforeach
             @endif
         </nav>
+        
+        {{-- Sidebar Footer --}}
+
 
         {{-- Logout Footer --}}
         <div class="p-3 border-t border-[#E2E8F0]">

@@ -7,8 +7,8 @@
             <p class="mt-1 text-sm text-slate-500">Kelola formulir SOAP, validasi narasi AI, dan siapkan presentasi Morning Report rumah sakit.</p>
         </div>
         <div class="flex flex-wrap gap-2.5 shrink-0">
-            <a href="{{ route('doctor.soap.create', ['method' => 'ocr']) }}" class="btn-secondary">
-                <i data-lucide="scan-text" class="w-4 h-4"></i> Upload Formulir (OCR)
+            <a href="{{ route('doctor.soap.create', ['method' => 'notes']) }}" class="btn-secondary">
+                <i data-lucide="clipboard-paste" class="w-4 h-4"></i> Tempel Catatan HP
             </a>
             <a href="{{ route('doctor.soap.create') }}" class="btn-primary">
                 <i data-lucide="plus" class="w-4 h-4"></i> Buat SOAP Baru
@@ -32,7 +32,7 @@
         </x-slot:actions>
 
         @if($recentSoaps->isEmpty())
-            <x-empty-state icon="clipboard-list" title="Belum ada SOAP dibuat" description="Mulai buat formulir SOAP pertama Anda secara manual atau melalui scan OCR." />
+            <x-empty-state icon="clipboard-list" title="Belum ada SOAP dibuat" description="Mulai buat formulir SOAP pertama Anda secara manual atau dengan menempel catatan HP." />
         @else
             <div class="overflow-x-auto">
                 <table class="w-full text-sm text-left">
@@ -68,6 +68,17 @@
                                             <a href="{{ route('files.ppt-exports.download', $soap->latestPptExport) }}" class="btn-primary py-1.5 px-2.5 text-xs">
                                                 <i data-lucide="download" class="w-3.5 h-3.5"></i> PPTX
                                             </a>
+                                            <form method="POST" action="{{ route('files.ppt-exports.destroy', $soap->latestPptExport) }}"
+                                                  data-confirm-title="Hapus File PPT?"
+                                                  data-confirm-message="File presentasi {{ $soap->latestPptExport->file_name }} akan dihapus permanen."
+                                                  data-confirm-button="Ya, Hapus"
+                                                  data-confirm-variant="danger">
+                                                @csrf
+                                                @method('DELETE')
+                                                <button type="submit" class="btn-danger-soft py-1.5 px-2.5 text-xs">
+                                                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Hapus PPT
+                                                </button>
+                                            </form>
                                         @endif
                                     </div>
                                 </td>

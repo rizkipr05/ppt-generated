@@ -48,7 +48,7 @@
                 </button>
             </form>
             <p class="text-xs text-slate-500 text-center">
-                &copy; {{ date('Y') }} {{ $hospitalName }}. All rights reserved.
+                Copy Right By AI Soap Generator. All rights reserved.
             </p>
         </div>
     </div>

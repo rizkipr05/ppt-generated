@@ -16,9 +16,7 @@
                     @foreach($templates as $template)
                         @php
                             $selectParams = ['template_id' => $template->id];
-                            if ($initialMethod === 'ocr') {
-                                $selectParams['method'] = 'ocr';
-                            } elseif ($initialMethod === 'notes') {
+                            if ($initialMethod === 'notes') {
                                 $selectParams['method'] = 'notes';
                             }
                         @endphp
@@ -61,7 +59,7 @@
             <div class="flex items-center gap-2 shrink-0">
                 <a href="{{ route('files.ppt-templates.preview', $selectedTemplate) }}" target="_blank" class="text-[#2563EB] hover:underline font-medium">Lihat Contoh</a>
                 <span class="text-slate-300">•</span>
-                <a href="{{ route('doctor.soap.create', $initialMethod === 'ocr' ? ['method' => 'ocr'] : []) }}" class="text-slate-600 hover:text-[#1E293B] font-medium">Ganti Template</a>
+                <a href="{{ route('doctor.soap.create', $initialMethod === 'notes' ? ['method' => 'notes'] : []) }}" class="text-slate-600 hover:text-[#1E293B] font-medium">Ganti Template</a>
             </div>
         </div>
 

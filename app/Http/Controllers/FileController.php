@@ -5,11 +5,15 @@ namespace App\Http\Controllers;
 use App\Models\PptExport;
 use App\Models\PptTemplate;
 use App\Models\SoapAttachment;
+use App\Models\SoapRecord;
+use App\Models\SoapRevision;
 use App\Services\ActivityLogService;
 use App\Services\DefaultPptTemplateBuilder;
 use App\Services\PptGeneratorService;
 use App\Services\SystemSettingService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\View\View;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
@@ -69,6 +73,62 @@ class FileController extends Controller
         ]);
     }
 
+    public function destroyPptExport(PptExport $pptExport, ActivityLogService $activityLog): RedirectResponse
+    {
+        $this->authorize('delete', $pptExport);
+
+        $pptExport->loadMissing('soapRecord.detail');
+
+        $exportId = $pptExport->id;
+        $fileName = $pptExport->file_name;
+        $filePath = $pptExport->file_path;
+        $soapRecord = $pptExport->soapRecord;
+
+        DB::transaction(function () use ($pptExport, $soapRecord, $fileName): void {
+            $pptExport->delete();
+
+            if ($soapRecord !== null) {
+                if (! $soapRecord->pptExports()->exists() && $soapRecord->status === SoapRecord::STATUS_PPT_GENERATED) {
+                    $soapRecord->update([
+                        'status' => ($soapRecord->approved_at || $soapRecord->approved_narrative)
+                            ? SoapRecord::STATUS_APPROVED
+                            : SoapRecord::STATUS_WAITING_REVIEW,
+                    ]);
+                }
+
+                $nextVersion = ((int) $soapRecord->revisions()->max('version_number')) + 1;
+                SoapRevision::query()->create([
+                    'soap_record_id' => $soapRecord->id,
+                    'user_id' => auth()->id(),
+                    'version_number' => $nextVersion,
+                    'action' => 'ppt_deleted',
+                    'original_snapshot' => $soapRecord->detail?->originalSnapshot(),
+                    'ai_snapshot' => $soapRecord->ai_structured_json,
+                    'notes' => "File PPTX {$fileName} dihapus.",
+                ]);
+            }
+        });
+
+        if (filled($filePath) && ! PptExport::query()->where('file_path', $filePath)->exists() && Storage::disk('local')->exists($filePath)) {
+            Storage::disk('local')->delete($filePath);
+        }
+
+        $activityLog->log(
+            'ppt.deleted',
+            "Menghapus file presentasi {$fileName}".($soapRecord ? " dari SOAP {$soapRecord->soap_code}." : '.'),
+            $soapRecord,
+            ['file_name' => $fileName]
+        );
+
+        if (str_contains((string) url()->previous(), "/files/ppt-exports/{$exportId}/preview") && $soapRecord !== null) {
+            return redirect()
+                ->route(auth()->user()->isAdmin() ? 'admin.soap-records.show' : 'doctor.soap.review', $soapRecord)
+                ->with('success', "File presentasi {$fileName} berhasil dihapus.");
+        }
+
+        return back()->with('success', "File presentasi {$fileName} berhasil dihapus.");
+    }
+
     public function previewPptTemplate(Request $request, PptTemplate $pptTemplate, PptGeneratorService $pptService): View
     {
         abort_unless(auth()->check(), 403);
@@ -96,7 +156,7 @@ class FileController extends Controller
     }
 
     public function downloadSampleTemplate(
-        \Illuminate\Http\Request $request,
+        Request $request,
         DefaultPptTemplateBuilder $builder,
         SystemSettingService $settings
     ): BinaryFileResponse {
@@ -107,7 +167,7 @@ class FileController extends Controller
             : DefaultPptTemplateBuilder::VARIANT_COMPLETE_15;
 
         $hospitalName = (string) $settings->get('hospital_name', config('ai_soap.hospital.name'));
-        $tempPath = storage_path('app/private/temp_sample_template_' . $variant . '_' . auth()->id() . '.pptx');
+        $tempPath = storage_path('app/private/temp_sample_template_'.$variant.'_'.auth()->id().'.pptx');
         $builder->build($tempPath, $hospitalName, null, $variant);
 
         $downloadName = $variant === DefaultPptTemplateBuilder::VARIANT_STANDARD_12

@@ -14,13 +14,19 @@ class SoapRecord extends Model
     use HasFactory, SoftDeletes;
 
     public const STATUS_DRAFT = 'draft';
+
     public const STATUS_PROCESSING = 'processing';
+
     public const STATUS_WAITING_REVIEW = 'waiting_review';
+
     public const STATUS_APPROVED = 'approved';
+
     public const STATUS_PPT_GENERATED = 'ppt_generated';
+
     public const STATUS_FAILED = 'failed';
 
     public const INPUT_MANUAL = 'manual';
+
     public const INPUT_OCR = 'ocr';
 
     protected $fillable = [
@@ -31,6 +37,7 @@ class SoapRecord extends Model
         'exam_date',
         'department',
         'preferred_ppt_template_id',
+        'preferred_ppt_filename',
         'input_method',
         'status',
         'ai_generated_narrative',

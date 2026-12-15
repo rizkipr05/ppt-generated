@@ -12,6 +12,17 @@
                 <a href="{{ route('files.ppt-exports.download', $soapRecord->latestPptExport) }}" class="btn-primary text-xs">
                     <i data-lucide="download" class="w-4 h-4"></i> Unduh PPTX Terbaru
                 </a>
+                <form method="POST" action="{{ route('files.ppt-exports.destroy', $soapRecord->latestPptExport) }}"
+                      data-confirm-title="Hapus File PPT?"
+                      data-confirm-message="File presentasi {{ $soapRecord->latestPptExport->file_name }} akan dihapus permanen."
+                      data-confirm-button="Ya, Hapus"
+                      data-confirm-variant="danger">
+                    @csrf
+                    @method('DELETE')
+                    <button type="submit" class="btn-danger-soft text-xs">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i> Hapus PPT
+                    </button>
+                </form>
             @endif
             <a href="{{ route('admin.soap-records.index') }}" class="btn-secondary text-xs">Kembali</a>
         </div>
@@ -68,6 +79,44 @@
             </div>
         </x-card>
     @endif
+
+    <x-card title="Riwayat File PPTX">
+        @if($soapRecord->pptExports->isEmpty())
+            <p class="text-xs text-slate-500">Belum ada file PPTX yang dihasilkan.</p>
+        @else
+            <div class="divide-y divide-[#E2E8F0]">
+                @foreach($soapRecord->pptExports as $export)
+                    <div class="py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
+                        <div class="min-w-0">
+                            <p class="font-semibold text-[#1E293B] truncate">{{ $export->file_name }}</p>
+                            <p class="text-xs text-slate-500">
+                                {{ $export->slide_count }} slide • {{ $export->template?->name ?? 'Template Standar' }} • {{ number_format($export->file_size / 1024, 1) }} KB • {{ $export->created_at?->format('d/m/Y H:i') }}
+                            </p>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <a href="{{ route('files.ppt-exports.preview', $export) }}" class="btn-secondary py-1.5 px-2.5 text-xs">
+                                <i data-lucide="eye" class="w-3.5 h-3.5"></i> Preview
+                            </a>
+                            <a href="{{ route('files.ppt-exports.download', $export) }}" class="btn-primary py-1.5 px-2.5 text-xs">
+                                <i data-lucide="download" class="w-3.5 h-3.5"></i> Unduh
+                            </a>
+                            <form method="POST" action="{{ route('files.ppt-exports.destroy', $export) }}"
+                                  data-confirm-title="Hapus File PPT?"
+                                  data-confirm-message="File presentasi {{ $export->file_name }} akan dihapus permanen."
+                                  data-confirm-button="Ya, Hapus"
+                                  data-confirm-variant="danger">
+                                @csrf
+                                @method('DELETE')
+                                <button type="submit" class="btn-danger-soft py-1.5 px-2.5 text-xs">
+                                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Hapus
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        @endif
+    </x-card>
 
     <x-card title="Riwayat Revisi & Audit Perubahan">
         @if($soapRecord->revisions->isEmpty())

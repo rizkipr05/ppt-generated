@@ -39,6 +39,7 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::get('/attachments/{attachment}/download', [FileController::class, 'downloadAttachment'])->name('attachments.download');
         Route::get('/ppt-exports/{pptExport}/preview', [FileController::class, 'previewPptExport'])->name('ppt-exports.preview');
         Route::get('/ppt-exports/{pptExport}/download', [FileController::class, 'downloadPptExport'])->name('ppt-exports.download');
+        Route::delete('/ppt-exports/{pptExport}', [FileController::class, 'destroyPptExport'])->name('ppt-exports.destroy');
         Route::get('/ppt-templates/{pptTemplate}/preview', [FileController::class, 'previewPptTemplate'])->name('ppt-templates.preview');
         Route::get('/ppt-templates/{pptTemplate}/download', [FileController::class, 'downloadPptTemplate'])->name('ppt-templates.download');
         Route::get('/ppt-templates/sample/download', [FileController::class, 'downloadSampleTemplate'])->name('ppt-templates.sample');
@@ -83,6 +84,8 @@ Route::middleware(['auth', 'active'])->group(function (): void {
         Route::get('/soap/create', [DoctorSoapController::class, 'create'])->name('soap.create');
         Route::post('/soap/parse-notes', [DoctorSoapController::class, 'parseNotes'])->name('soap.parse-notes');
         Route::post('/soap/extract-ocr', [DoctorSoapController::class, 'extractOcr'])->name('soap.extract-ocr');
+        Route::post('/soap/extract-exams', [DoctorSoapController::class, 'extractExams'])->name('soap.extract-exams');
+        Route::post('/soap/generate-assessment', [DoctorSoapController::class, 'generateAssessment'])->name('soap.generate-assessment');
         Route::post('/soap/upload-generate', [DoctorSoapController::class, 'storeFromOcr'])->name('soap.upload-generate');
         Route::post('/soap', [DoctorSoapController::class, 'store'])->name('soap.store');
         Route::get('/soap/{soapRecord}', [DoctorSoapController::class, 'show'])->name('soap.show');

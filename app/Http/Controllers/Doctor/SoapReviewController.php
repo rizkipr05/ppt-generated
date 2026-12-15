@@ -9,6 +9,7 @@ use App\Models\SoapRecord;
 use App\Models\SoapRevision;
 use App\Services\ActivityLogService;
 use App\Services\AiSoapService;
+use App\Services\OcrExtractionService;
 use App\Services\PptGeneratorService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -31,14 +32,22 @@ class SoapReviewController extends Controller
         return view('doctor.soap.review', compact('soapRecord', 'templates'));
     }
 
-    public function processAi(Request $request, SoapRecord $soapRecord, AiSoapService $aiService): RedirectResponse
-    {
+    public function processAi(
+        Request $request,
+        SoapRecord $soapRecord,
+        AiSoapService $aiService,
+        OcrExtractionService $ocrService
+    ): RedirectResponse {
         $this->authorize('review', $soapRecord);
 
         $isRegenerate = filled($soapRecord->ai_generated_narrative);
         $forceFallback = $request->boolean('force_fallback');
 
         try {
+            if ($ocrService->extractPendingExamImagesForRecord($soapRecord, auth()->user())) {
+                $soapRecord->refresh();
+            }
+
             $aiService->processSoapRecord($soapRecord, auth()->user(), $isRegenerate, $forceFallback);
 
             return redirect()
@@ -56,13 +65,14 @@ class SoapReviewController extends Controller
     public function saveDraft(
         UpdateSoapReviewRequest $request,
         SoapRecord $soapRecord,
+        PptGeneratorService $pptService,
         ActivityLogService $activityLog
     ): RedirectResponse {
         $this->authorize('review', $soapRecord);
 
         $v = $request->validated();
 
-        DB::transaction(function () use ($soapRecord, $v): void {
+        DB::transaction(function () use ($request, $soapRecord, $pptService, $v): void {
             $soapRecord->detail->update([
                 'ai_subjective' => $v['ai_subjective'] ?? $soapRecord->detail->ai_subjective,
                 'ai_objective' => $v['ai_objective'] ?? $soapRecord->detail->ai_objective,
@@ -70,12 +80,17 @@ class SoapReviewController extends Controller
                 'ai_planning' => $v['ai_planning'] ?? $soapRecord->detail->ai_planning,
             ]);
 
-            $soapRecord->update([
+            $soapUpdate = [
                 'ai_generated_narrative' => $v['ai_generated_narrative'],
                 'status' => $soapRecord->status === SoapRecord::STATUS_APPROVED
                     ? SoapRecord::STATUS_APPROVED
                     : SoapRecord::STATUS_WAITING_REVIEW,
-            ]);
+            ];
+            if ($request->exists('ppt_file_name')) {
+                $soapUpdate['preferred_ppt_filename'] = $pptService->normalizeCustomFileBaseName($v['ppt_file_name'] ?? null);
+            }
+
+            $soapRecord->update($soapUpdate);
 
             $nextVersion = ((int) $soapRecord->revisions()->max('version_number')) + 1;
             SoapRevision::query()->create([
@@ -104,13 +119,14 @@ class SoapReviewController extends Controller
         UpdateSoapReviewRequest $request,
         SoapRecord $soapRecord,
         PptGeneratorService $pptService,
-        ActivityLogService $activityLog
+        ActivityLogService $activityLog,
+        OcrExtractionService $ocrService
     ): RedirectResponse {
         $this->authorize('approve', $soapRecord);
 
         $v = $request->validated();
 
-        DB::transaction(function () use ($request, $soapRecord, $v): void {
+        DB::transaction(function () use ($request, $soapRecord, $pptService, $v): void {
             $soapRecord->detail->update([
                 'ai_subjective' => $v['ai_subjective'] ?? $soapRecord->detail->ai_subjective,
                 'ai_objective' => $v['ai_objective'] ?? $soapRecord->detail->ai_objective,
@@ -127,6 +143,9 @@ class SoapReviewController extends Controller
             ];
             if ($request->filled('ppt_template_id')) {
                 $updatePayload['preferred_ppt_template_id'] = (int) $request->input('ppt_template_id');
+            }
+            if ($request->exists('ppt_file_name')) {
+                $updatePayload['preferred_ppt_filename'] = $pptService->normalizeCustomFileBaseName($v['ppt_file_name'] ?? null);
             }
 
             $soapRecord->update($updatePayload);
@@ -160,6 +179,7 @@ class SoapReviewController extends Controller
             }
 
             try {
+                $ocrService->extractPendingExamImagesForRecord($soapRecord, auth()->user());
                 $export = $pptService->generateForSoapRecord($soapRecord->fresh(['patient', 'doctor.user', 'detail', 'attachments']), auth()->user(), $template);
 
                 return redirect()
@@ -206,7 +226,8 @@ class SoapReviewController extends Controller
     public function generatePpt(
         Request $request,
         SoapRecord $soapRecord,
-        PptGeneratorService $pptService
+        PptGeneratorService $pptService,
+        OcrExtractionService $ocrService
     ): RedirectResponse {
         $this->authorize('exportPpt', $soapRecord);
 
@@ -214,9 +235,14 @@ class SoapReviewController extends Controller
             return back()->with('error', 'Harap setujui (Approve) hasil review AI terlebih dahulu sebelum mengekspor PowerPoint.');
         }
 
+        $validated = $request->validate([
+            'ppt_template_id' => ['nullable', 'exists:ppt_templates,id'],
+            'ppt_file_name' => ['nullable', 'string', 'max:150'],
+        ]);
+
         $template = null;
-        if ($request->filled('ppt_template_id')) {
-            $template = PptTemplate::query()->find($request->input('ppt_template_id'));
+        if (! empty($validated['ppt_template_id'])) {
+            $template = PptTemplate::query()->find($validated['ppt_template_id']);
             if ($template) {
                 $soapRecord->update(['preferred_ppt_template_id' => $template->id]);
             }
@@ -224,7 +250,18 @@ class SoapReviewController extends Controller
             $template = PptTemplate::query()->find($soapRecord->preferred_ppt_template_id);
         }
 
+        if ($request->exists('ppt_file_name')) {
+            $soapRecord->update([
+                'preferred_ppt_filename' => $pptService->normalizeCustomFileBaseName($validated['ppt_file_name'] ?? null),
+            ]);
+            $soapRecord->refresh();
+        }
+
         try {
+            if ($ocrService->extractPendingExamImagesForRecord($soapRecord, auth()->user())) {
+                $soapRecord->refresh();
+            }
+
             $export = $pptService->generateForSoapRecord($soapRecord, auth()->user(), $template);
 
             return redirect()

@@ -1,4 +1,4 @@
-<x-layouts.app title="Template PowerPoint Resmi" subtitle="Dua format standar Morning Report rumah sakit (15 Slide Lengkap & 12 Slide Standar)">
+<x-layouts.app title="Template PowerPoint Resmi" subtitle="Format standar Morning Report rumah sakit (15 Slide Lengkap)">
     <x-card title="Format Template Morning Report" subtitle="Pilih template default aktif atau lihat preview struktur slide">
         @if($templates->isEmpty())
             <x-empty-state icon="presentation" title="Template belum tersedia" description="Jalankan seeder template untuk menyiapkan 2 format resmi Morning Report." />

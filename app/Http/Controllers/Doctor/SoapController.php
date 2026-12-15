@@ -74,24 +74,387 @@ class SoapController extends Controller
         $selectedTemplate = $selectedTemplateId ? $templates->firstWhere('id', $selectedTemplateId) : null;
         $maxUploadMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
         $requestedMethod = (string) $request->input('method', 'manual');
-        $initialMethod = in_array($requestedMethod, ['manual', 'notes', 'ocr'], true) ? $requestedMethod : 'manual';
+        $initialMethod = in_array($requestedMethod, ['manual', 'notes'], true) ? $requestedMethod : 'manual';
 
         return view('doctor.soap.create', compact('doctor', 'patients', 'templates', 'selectedTemplateId', 'selectedTemplate', 'maxUploadMb', 'initialMethod'));
     }
 
-    public function parseNotes(Request $request, OcrExtractionService $ocrService): JsonResponse
-    {
+    public function parseNotes(
+        Request $request,
+        OcrExtractionService $ocrService,
+        AiSoapService $aiService,
+        SystemSettingService $settings
+    ): JsonResponse {
+        $maxMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
+        $maxKb = $maxMb * 1024;
+
         $v = $request->validate([
             'raw_notes' => ['required', 'string', 'max:30000'],
+            'lab_blood_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'lab_urine_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'ekg_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'cxr_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
         ]);
 
-        $fields = $ocrService->parseSoapText($v['raw_notes']);
+        $deterministicFields = $ocrService->parseSoapText($v['raw_notes']);
+        $extractedExamFields = $this->extractUploadedExamFields($request, $ocrService);
+
+        if ($extractedExamFields !== []) {
+            $summary = $this->composeSupportingExamSummary($extractedExamFields);
+            if ($summary !== '') {
+                $extractedExamFields['supporting_examination'] = $summary;
+            }
+            foreach ($extractedExamFields as $k => $val) {
+                $deterministicFields[$k] = $val;
+            }
+        }
+
+        try {
+            $parsed = $aiService->parseAndPolishRawNotes($v['raw_notes'], $deterministicFields, $extractedExamFields);
+        } catch (Throwable $e) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'Gagal memproses catatan dengan AI: '.$e->getMessage(),
+            ], 422);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'mode' => $parsed['mode'],
+            'fields' => $parsed['fields'],
+            'extracted_exam_fields' => $extractedExamFields,
+            'message' => $parsed['mode'] === 'ai'
+                ? 'Catatan berhasil dirapikan AI menjadi narasi profesional sesuai template PPT.'
+                : 'Catatan berhasil dipetakan ke formulir SOAP. Silakan periksa atau langsung proses dengan AI.',
+        ]);
+    }
+
+    public function generateAssessment(
+        Request $request,
+        AiSoapService $aiService,
+        OcrExtractionService $ocrService,
+        SystemSettingService $settings
+    ): JsonResponse {
+        $doctor = auth()->user()->doctor;
+        abort_unless($doctor !== null, 403, 'Profil dokter belum tersedia.');
+
+        $maxMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
+        $maxKb = $maxMb * 1024;
+
+        $request->validate([
+            'lab_blood_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'lab_urine_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'ekg_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'cxr_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+        ]);
+
+        $payload = $request->only($this->detailFields());
+        $structuredInput = is_array($request->input('morning_report_structured'))
+            ? $request->input('morning_report_structured')
+            : [];
+
+        $extractedExamFields = [];
+        $examSlotMap = [
+            'lab_blood_image' => 'lab_blood',
+            'lab_urine_image' => 'lab_urine',
+            'ekg_image' => 'ekg',
+            'cxr_image' => 'cxr',
+        ];
+        foreach ($examSlotMap as $inputName => $examType) {
+            if (! $request->hasFile($inputName)) {
+                continue;
+            }
+            $examFile = $request->file($inputName);
+            $examExtracted = $ocrService->extractExaminationImage(
+                $examType,
+                $examFile->getRealPath(),
+                $examFile->getMimeType() ?: 'image/png',
+                $examFile->getClientOriginalName(),
+                auth()->user()
+            );
+
+            foreach ($examExtracted as $k => $v) {
+                $cleanVal = $this->flattenExamValue($v);
+                if ($cleanVal === '') {
+                    continue;
+                }
+                if (in_array($k, ['lab_chemistry_summary', 'lab_blood_impression', 'lab_urine_impression'], true)) {
+                    if (trim((string) ($structuredInput[$k] ?? '')) === '') {
+                        $structuredInput[$k] = $cleanVal;
+                        $extractedExamFields[$k] = $cleanVal;
+                    }
+                } elseif (trim((string) ($payload[$k] ?? '')) === '') {
+                    $payload[$k] = $cleanVal;
+                    $extractedExamFields[$k] = $cleanVal;
+                }
+            }
+        }
+
+        $composedHpi = $ocrService->composeHistoryOfPresentIllness($payload);
+        $manualHpi = trim((string) ($payload['history_of_present_illness'] ?? ''));
+        if ($manualHpi === '' && $composedHpi !== '') {
+            $payload['history_of_present_illness'] = $composedHpi;
+        } elseif ($manualHpi !== '' && $composedHpi !== '' && ! str_contains($manualHpi, 'Onset:') && ! str_contains($manualHpi, 'Kronologi:')) {
+            $payload['history_of_present_illness'] = $composedHpi."\nCatatan RPS: ".$manualHpi;
+        }
+
+        $composedPf = $ocrService->composeRegionalPhysicalExam($payload);
+        if (trim((string) ($payload['physical_examination'] ?? '')) === '' && $composedPf !== '') {
+            $payload['physical_examination'] = $composedPf;
+        }
+
+        $hasAnyClinicalInput = collect([
+            $payload['chief_complaint'] ?? null,
+            $payload['history_of_present_illness'] ?? null,
+            $payload['blood_pressure'] ?? null,
+            $payload['heart_rate'] ?? null,
+            $payload['temperature'] ?? null,
+            $payload['respiratory_rate'] ?? null,
+            $payload['oxygen_saturation'] ?? null,
+            $payload['physical_examination'] ?? null,
+            $payload['exam_head_neck'] ?? null,
+            $payload['exam_thorax'] ?? null,
+            $payload['exam_abdomen'] ?? null,
+            $payload['exam_extremities'] ?? null,
+            $payload['lab_blood'] ?? null,
+            $payload['lab_urine'] ?? null,
+            $payload['ekg_findings'] ?? null,
+            $payload['cxr_findings'] ?? null,
+            $payload['supporting_examination'] ?? null,
+            $structuredInput['lab_chemistry_summary'] ?? null,
+            $structuredInput['lab_blood_impression'] ?? null,
+            $structuredInput['lab_urine_impression'] ?? null,
+        ])->contains(fn ($v): bool => trim((string) $v) !== '');
+
+        if (! $hasAnyClinicalInput) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'Isi minimal keluhan utama, pemeriksaan fisik, atau hasil pemeriksaan lab/penunjang pada langkah sebelumnya terlebih dahulu.',
+            ], 422);
+        }
+
+        $patientData = [
+            'full_name' => trim((string) $request->input('new_patient_name', '')),
+            'medical_record_number' => trim((string) $request->input('new_patient_mrn', '')),
+            'gender' => $request->input('new_patient_gender'),
+            'gender_label' => match ($request->input('new_patient_gender')) {
+                'L' => 'Laki-laki',
+                'P' => 'Perempuan',
+                default => null,
+            },
+            'age' => $request->input('new_patient_age'),
+        ];
+        if ($request->input('patient_mode') === 'existing' && $request->filled('patient_id')) {
+            $existingPatient = Patient::query()->find($request->input('patient_id'));
+            if ($existingPatient) {
+                $patientData = [
+                    'full_name' => $existingPatient->full_name,
+                    'medical_record_number' => $existingPatient->medical_record_number,
+                    'gender' => $existingPatient->gender,
+                    'gender_label' => $existingPatient->gender_label,
+                    'age' => $existingPatient->computed_age,
+                ];
+            }
+        }
+
+        $clinicalPayload = [
+            'exam_date' => $request->input('exam_date') ?: now()->format('Y-m-d'),
+            'department' => $request->input('department') ?: $doctor->department,
+            'doctor_name' => $doctor->full_name_with_title,
+            'patient' => $patientData,
+            'subjective' => [
+                'anamnesis_type' => $payload['anamnesis_type'] ?? null,
+                'chief_complaint' => $payload['chief_complaint'] ?? null,
+                'complaint_onset' => $payload['complaint_onset'] ?? null,
+                'complaint_location' => $payload['complaint_location'] ?? null,
+                'complaint_quality' => $payload['complaint_quality'] ?? null,
+                'complaint_quantity' => $payload['complaint_quantity'] ?? null,
+                'complaint_chronology' => $payload['complaint_chronology'] ?? null,
+                'aggravating_factors' => $payload['aggravating_factors'] ?? null,
+                'relieving_factors' => $payload['relieving_factors'] ?? null,
+                'associated_symptoms' => $payload['associated_symptoms'] ?? null,
+                'history_of_present_illness' => $payload['history_of_present_illness'] ?? null,
+                'past_medical_history' => $payload['past_medical_history'] ?? null,
+                'hospitalization_history' => $payload['hospitalization_history'] ?? null,
+                'family_history' => $payload['family_history'] ?? null,
+                'medication_history' => $payload['medication_history'] ?? null,
+                'allergy_history' => $payload['allergy_history'] ?? null,
+                'social_history' => $payload['social_history'] ?? null,
+            ],
+            'objective' => [
+                'general_condition' => $payload['general_condition'] ?? null,
+                'gcs' => $payload['gcs'] ?? null,
+                'blood_pressure' => $payload['blood_pressure'] ?? null,
+                'heart_rate' => $payload['heart_rate'] ?? null,
+                'temperature' => $payload['temperature'] ?? null,
+                'respiratory_rate' => $payload['respiratory_rate'] ?? null,
+                'oxygen_saturation' => $payload['oxygen_saturation'] ?? null,
+                'physical_examination' => $payload['physical_examination'] ?? null,
+                'exam_head_neck' => $payload['exam_head_neck'] ?? null,
+                'exam_thorax' => $payload['exam_thorax'] ?? null,
+                'exam_abdomen' => $payload['exam_abdomen'] ?? null,
+                'exam_extremities' => $payload['exam_extremities'] ?? null,
+                'supporting_examination' => $payload['supporting_examination'] ?? null,
+                'lab_blood' => $payload['lab_blood'] ?? null,
+                'lab_urine' => $payload['lab_urine'] ?? null,
+                'ekg_findings' => $payload['ekg_findings'] ?? null,
+                'cxr_findings' => $payload['cxr_findings'] ?? null,
+            ],
+            'assessment' => [],
+            'planning' => [],
+            'morning_report_structured' => array_filter([
+                'lab_chemistry_summary' => $structuredInput['lab_chemistry_summary'] ?? null,
+                'lab_blood_impression' => $structuredInput['lab_blood_impression'] ?? null,
+                'lab_urine_impression' => $structuredInput['lab_urine_impression'] ?? null,
+            ], static fn ($v): bool => trim((string) $v) !== ''),
+        ];
+
+        try {
+            $generated = $aiService->generateAssessmentAndPlanning($clinicalPayload);
+
+            return response()->json([
+                'ok' => true,
+                'mode' => $generated['status'],
+                'provider' => $generated['provider'],
+                'model' => $generated['model'],
+                'message' => $generated['status'] === 'success'
+                    ? 'Diagnosis & Terapi berhasil disusun oleh AI berdasarkan data pasien, anamnesis, pemeriksaan fisik, dan hasil lab.'
+                    : 'Diagnosis & Terapi disusun menggunakan mode lokal berdasarkan data klinis dan hasil lab yang tercatat.',
+                'assessment_planning' => $generated['assessment_planning'],
+                'extracted_exam_fields' => $extractedExamFields,
+            ]);
+        } catch (Throwable $e) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'Gagal menyusun Diagnosis & Terapi dengan AI: '.$e->getMessage(),
+            ], 422);
+        }
+    }
+
+    public function extractExams(
+        Request $request,
+        OcrExtractionService $ocrService,
+        SystemSettingService $settings
+    ): JsonResponse {
+        $doctor = auth()->user()->doctor;
+        abort_unless($doctor !== null, 403, 'Profil dokter belum tersedia.');
+
+        $maxMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
+        $maxKb = $maxMb * 1024;
+
+        $request->validate([
+            'lab_blood_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'lab_urine_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'ekg_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'cxr_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+        ]);
+
+        $examSlotMap = [
+            'lab_blood_image' => 'lab_blood',
+            'lab_urine_image' => 'lab_urine',
+            'ekg_image' => 'ekg',
+            'cxr_image' => 'cxr',
+        ];
+
+        $uploadedSlots = array_filter($examSlotMap, fn (string $examType, string $inputName): bool => $request->hasFile($inputName), ARRAY_FILTER_USE_BOTH);
+        if ($uploadedSlots === []) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'Unggah minimal satu foto hasil pemeriksaan (Lab Darah, Urinalisa, EKG, atau CXR) terlebih dahulu.',
+            ], 422);
+        }
+
+        $extractedSlots = [];
+        $fields = $this->extractUploadedExamFields($request, $ocrService, $extractedSlots);
+
+        if ($fields === []) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'AI belum dapat membaca foto pemeriksaan. Pastikan API Key AI/OCR aktif di Pengaturan AI & OCR dan foto terbaca jelas.',
+            ], 422);
+        }
+
+        $summary = $this->composeSupportingExamSummary($fields);
+        if ($summary !== '') {
+            $fields['supporting_examination'] = $summary;
+        }
 
         return response()->json([
             'ok' => true,
             'fields' => $fields,
-            'message' => 'Catatan Anamnesis IPD berhasil dipetakan ke formulir SOAP. Silakan periksa atau langsung proses dengan AI.',
+            'extracted_slots' => $extractedSlots,
+            'message' => 'Hasil pemeriksaan penunjang berhasil dibaca otomatis oleh AI.',
         ]);
+    }
+
+    /**
+     * @param  list<string>  $extractedSlots
+     * @return array<string, string>
+     */
+    protected function extractUploadedExamFields(
+        Request $request,
+        OcrExtractionService $ocrService,
+        array &$extractedSlots = []
+    ): array {
+        $examSlotMap = [
+            'lab_blood_image' => 'lab_blood',
+            'lab_urine_image' => 'lab_urine',
+            'ekg_image' => 'ekg',
+            'cxr_image' => 'cxr',
+        ];
+
+        $fields = [];
+        foreach ($examSlotMap as $inputName => $examType) {
+            if (! $request->hasFile($inputName)) {
+                continue;
+            }
+            $examFile = $request->file($inputName);
+            $examExtracted = $ocrService->extractExaminationImage(
+                $examType,
+                $examFile->getRealPath(),
+                $examFile->getMimeType() ?: 'image/png',
+                $examFile->getClientOriginalName(),
+                auth()->user()
+            );
+
+            $slotHasValue = false;
+            foreach ($examExtracted as $k => $v) {
+                $cleanVal = $this->flattenExamValue($v);
+                if ($cleanVal !== '' && in_array($k, ['lab_blood', 'lab_chemistry_summary', 'lab_blood_impression', 'lab_urine', 'lab_urine_impression', 'ekg_findings', 'cxr_findings'], true)) {
+                    $fields[$k] = $cleanVal;
+                    $slotHasValue = true;
+                }
+            }
+            if ($slotHasValue) {
+                $extractedSlots[] = $examType;
+            }
+        }
+
+        return $fields;
+    }
+
+    protected function composeSupportingExamSummary(array $fields): string
+    {
+        $summaryParts = array_values(array_filter([
+            filled($fields['lab_blood_impression'] ?? null) ? 'Lab Darah: '.$fields['lab_blood_impression'] : null,
+            filled($fields['lab_urine_impression'] ?? null) ? 'Urinalisa: '.$fields['lab_urine_impression'] : null,
+            filled($fields['ekg_findings'] ?? null) ? 'EKG: '.Str::of($fields['ekg_findings'])->replace(["\r\n", "\r", "\n"], '; ')->limit(160) : null,
+            filled($fields['cxr_findings'] ?? null) ? 'CXR: '.Str::of($fields['cxr_findings'])->replace(["\r\n", "\r", "\n"], '; ')->limit(160) : null,
+        ]));
+
+        return implode(' | ', $summaryParts);
+    }
+
+    protected function flattenExamValue(mixed $value): string
+    {
+        if (is_array($value)) {
+            return trim(implode("\n", array_filter(array_map(
+                static fn ($item): string => is_scalar($item) ? trim((string) $item) : '',
+                $value
+            ))));
+        }
+
+        return is_scalar($value) ? trim((string) $value) : '';
     }
 
     public function extractOcr(
@@ -105,6 +468,10 @@ class SoapController extends Controller
         $request->validate([
             'soap_documents' => ['required', 'array', 'min:1', 'max:10'],
             'soap_documents.*' => ['required', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'lab_blood_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'lab_urine_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'ekg_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'cxr_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
         ], [
             'soap_documents.required' => 'Pilih minimal satu foto formulir SOAP.',
             'soap_documents.*.mimes' => 'Hanya file foto JPG, JPEG, atau PNG yang diperbolehkan (PDF tidak didukung).',
@@ -138,6 +505,33 @@ class SoapController extends Controller
                 user: auth()->user(),
             );
 
+            $fields = is_array($result['fields'] ?? null) ? $result['fields'] : [];
+
+            $examSlotMap = [
+                'lab_blood_image' => 'lab_blood',
+                'lab_urine_image' => 'lab_urine',
+                'ekg_image' => 'ekg',
+                'cxr_image' => 'cxr',
+            ];
+            foreach ($examSlotMap as $inputName => $examType) {
+                if ($request->hasFile($inputName)) {
+                    $examFile = $request->file($inputName);
+                    $examExtracted = $ocrService->extractExaminationImage(
+                        $examType,
+                        $examFile->getRealPath(),
+                        $examFile->getMimeType() ?: 'image/png',
+                        $examFile->getClientOriginalName(),
+                        auth()->user()
+                    );
+                    foreach ($examExtracted as $k => $v) {
+                        $cleanVal = $this->flattenExamValue($v);
+                        if ($cleanVal !== '' && trim((string) ($fields[$k] ?? '')) === '') {
+                            $fields[$k] = $cleanVal;
+                        }
+                    }
+                }
+            }
+
             $attachments = array_map(fn (array $item): array => [
                 'temp_path' => $item['temp_path'],
                 'original_name' => $item['originalName'],
@@ -151,7 +545,7 @@ class SoapController extends Controller
                 'provider' => $result['provider'],
                 'message' => $result['message'],
                 'raw_text' => $result['raw_text'],
-                'fields' => $result['fields'],
+                'fields' => $fields,
                 'attachments' => $attachments,
             ]);
         } catch (Throwable $e) {
@@ -273,6 +667,7 @@ class SoapController extends Controller
         $soapRecord = DB::transaction(function () use (
             $request,
             $doctor,
+            $ocrService,
             $storedFiles,
             $result,
             $fields,
@@ -341,6 +736,27 @@ class SoapController extends Controller
                 }
             }
 
+            $composedHpi = $ocrService->composeHistoryOfPresentIllness($detailPayload);
+            if (trim((string) ($detailPayload['history_of_present_illness'] ?? '')) === '' && $composedHpi !== '') {
+                $detailPayload['history_of_present_illness'] = $composedHpi;
+            }
+
+            $composedPf = $ocrService->composeRegionalPhysicalExam($detailPayload);
+            if (trim((string) ($detailPayload['physical_examination'] ?? '')) === '' && $composedPf !== '') {
+                $detailPayload['physical_examination'] = $composedPf;
+            }
+
+            $structuredFromOcr = [];
+            foreach (['lab_chemistry_summary', 'lab_blood_impression', 'lab_urine_impression'] as $sKey) {
+                $sVal = trim((string) ($fields[$sKey] ?? ''));
+                if ($sVal !== '') {
+                    $structuredFromOcr[$sKey] = $sVal;
+                }
+            }
+            if ($structuredFromOcr !== []) {
+                $detailPayload['morning_report_structured_json'] = $structuredFromOcr;
+            }
+
             $detail = SoapDetail::query()->create($detailPayload);
 
             foreach ($storedFiles as $index => $item) {
@@ -376,6 +792,8 @@ class SoapController extends Controller
         });
 
         $activityLog->log('soap.created', "Membuat SOAP baru {$soapRecord->soap_code} dari upload formulir.", $soapRecord);
+
+        $this->extractAndFillExamImages($soapRecord, $ocrService);
 
         try {
             $aiService->processSoapRecord($soapRecord, auth()->user());
@@ -437,6 +855,8 @@ class SoapController extends Controller
 
         $activityLog->log('soap.created', "Membuat SOAP baru {$soapRecord->soap_code}.", $soapRecord);
 
+        $this->extractAndFillExamImages($soapRecord, $ocrService);
+
         if ($request->input('action') === 'process_ai') {
             try {
                 $aiService->processSoapRecord($soapRecord, auth()->user());
@@ -459,7 +879,7 @@ class SoapController extends Controller
     public function show(SoapRecord $soapRecord): View
     {
         $this->authorize('view', $soapRecord);
-        $soapRecord->load(['patient', 'doctor.user', 'detail', 'attachments', 'revisions.user', 'pptExports']);
+        $soapRecord->load(['patient', 'doctor.user', 'detail', 'attachments', 'revisions.user', 'pptExports.template']);
 
         return view('doctor.soap.show', compact('soapRecord'));
     }
@@ -503,7 +923,11 @@ class SoapController extends Controller
                 'input_method' => $request->input('input_method', $soapRecord->input_method),
             ]);
 
-            $soapRecord->detail->update($this->prepareDetailPayload($request, $ocrService));
+            $soapRecord->detail->update($this->prepareDetailPayload(
+                $request,
+                $ocrService,
+                $soapRecord->detail?->morning_report_structured_json
+            ));
             $this->attachUploadedFiles($request, $soapRecord);
 
             $nextVersion = ((int) $soapRecord->revisions()->max('version_number')) + 1;
@@ -518,6 +942,8 @@ class SoapController extends Controller
         });
 
         $activityLog->log('soap.updated', "Memperbarui draft SOAP {$soapRecord->soap_code}.", $soapRecord);
+
+        $this->extractAndFillExamImages($soapRecord, $ocrService);
 
         if ($request->input('action') === 'process_ai') {
             try {
@@ -672,8 +1098,18 @@ class SoapController extends Controller
         }
     }
 
-    protected function prepareDetailPayload(StoreSoapRequest $request, OcrExtractionService $ocrService): array
+    protected function extractAndFillExamImages(SoapRecord $soap, OcrExtractionService $ocrService): void
     {
+        if ($ocrService->extractPendingExamImagesForRecord($soap, auth()->user())) {
+            $soap->refresh();
+        }
+    }
+
+    protected function prepareDetailPayload(
+        StoreSoapRequest $request,
+        OcrExtractionService $ocrService,
+        ?array $existingStructured = null
+    ): array {
         $payload = $request->only($this->detailFields());
 
         $rawChecklist = $request->input('physical_exam_checklist');
@@ -698,7 +1134,80 @@ class SoapController extends Controller
             $payload['physical_examination'] = $composedPf;
         }
 
+        $structuredInput = $request->input('morning_report_structured');
+        if (is_array($structuredInput)) {
+            $merged = $this->mergeMorningReportStructuredInput($existingStructured ?? [], $structuredInput, $payload);
+            $payload['morning_report_structured_json'] = $merged;
+
+            // Keep flat secondary/complication diagnoses in sync when per-diagnosis inputs are used
+            $secNames = array_values(array_filter([
+                trim((string) ($merged['dx_secondary_1']['name'] ?? '')),
+                trim((string) ($merged['dx_secondary_2']['name'] ?? '')),
+                trim((string) ($merged['dx_secondary_3']['name'] ?? '')),
+            ], static fn (string $v): bool => $v !== '' && $v !== '-'));
+
+            if ($secNames !== [] && trim((string) ($payload['secondary_diagnoses'] ?? '')) === '') {
+                $payload['secondary_diagnoses'] = implode('; ', $secNames);
+            }
+
+            $compName = trim((string) ($merged['dx_complication']['name'] ?? ''));
+            if ($compName !== '' && $compName !== '-' && trim((string) ($payload['complication_diagnoses'] ?? '')) === '') {
+                $payload['complication_diagnoses'] = $compName;
+            }
+        }
+
         return $payload;
+    }
+
+    /**
+     * Merge form-submitted structured Morning Report fields into existing JSON.
+     */
+    protected function mergeMorningReportStructuredInput(array $existing, array $input, array $payload): array
+    {
+        $cleanStr = static fn ($val): string => trim((string) ($val ?? ''));
+
+        foreach (['lab_chemistry_summary', 'lab_blood_impression', 'lab_urine_impression'] as $key) {
+            if (array_key_exists($key, $input)) {
+                $val = $cleanStr($input[$key]);
+                if ($val !== '') {
+                    $existing[$key] = $val;
+                } else {
+                    unset($existing[$key]);
+                }
+            }
+        }
+
+        $dxPrimaryInput = is_array($input['dx_primary'] ?? null) ? $input['dx_primary'] : [];
+        if ($dxPrimaryInput !== [] || filled($payload['diagnosis'] ?? null)) {
+            $existing['dx_primary'] = [
+                'name' => $cleanStr($dxPrimaryInput['name'] ?? ($payload['diagnosis'] ?? ($existing['dx_primary']['name'] ?? ''))),
+                'pdx' => $cleanStr($dxPrimaryInput['pdx'] ?? ($payload['diagnostic_plan'] ?? ($existing['dx_primary']['pdx'] ?? ''))),
+                'ptx' => $cleanStr($dxPrimaryInput['ptx'] ?? ($payload['therapy'] ?? ($existing['dx_primary']['ptx'] ?? ''))),
+                'pmx' => $cleanStr($dxPrimaryInput['pmx'] ?? ($payload['monitoring_plan'] ?? ($existing['dx_primary']['pmx'] ?? ''))),
+                'education' => $cleanStr($dxPrimaryInput['education'] ?? ($payload['education'] ?? ($existing['dx_primary']['education'] ?? ''))),
+            ];
+        }
+
+        foreach (['dx_secondary_1', 'dx_secondary_2', 'dx_secondary_3', 'dx_complication'] as $dxKey) {
+            if (! is_array($input[$dxKey] ?? null)) {
+                continue;
+            }
+            $row = $input[$dxKey];
+            $cleanedRow = [
+                'name' => $cleanStr($row['name'] ?? ''),
+                'pdx' => $cleanStr($row['pdx'] ?? ''),
+                'ptx' => $cleanStr($row['ptx'] ?? ''),
+                'pmx' => $cleanStr($row['pmx'] ?? ''),
+                'education' => $cleanStr($row['education'] ?? ''),
+            ];
+            if (array_filter($cleanedRow, static fn (string $v): bool => $v !== '') !== []) {
+                $existing[$dxKey] = $cleanedRow;
+            } else {
+                unset($existing[$dxKey]);
+            }
+        }
+
+        return $existing;
     }
 
     protected function detailFields(): array

@@ -69,10 +69,40 @@ class PptGeneratorService
         ];
     }
 
+    public function normalizeCustomFileBaseName(?string $rawName): ?string
+    {
+        $name = trim((string) $rawName);
+        if ($name === '') {
+            return null;
+        }
+
+        $name = (string) preg_replace('/(?:\.pptx)+$/i', '', $name);
+        $name = (string) preg_replace('/[\/\\\\:*?"<>|%]+/u', ' ', $name);
+        $name = (string) preg_replace('/[\x00-\x1F\x7F]+/', ' ', $name);
+        $name = (string) preg_replace('/\s+/u', ' ', $name);
+        $name = trim($name, ' .');
+
+        if ($name === '') {
+            return null;
+        }
+
+        $name = trim(Str::limit($name, 120, ''), ' .');
+
+        return $name !== '' ? $name : null;
+    }
+
+    public function sanitizeExportFileName(?string $rawName): ?string
+    {
+        $base = $this->normalizeCustomFileBaseName($rawName);
+
+        return $base !== null ? $base.'.pptx' : null;
+    }
+
     public function generateForSoapRecord(
         SoapRecord $soapRecord,
         User $actor,
-        ?PptTemplate $template = null
+        ?PptTemplate $template = null,
+        ?string $customFileName = null
     ): PptExport {
         $soapRecord->loadMissing(['patient', 'doctor.user', 'detail', 'attachments']);
 
@@ -101,14 +131,31 @@ class PptGeneratorService
             }
         }
 
-        $safeMrn = Str::slug((string) ($soapRecord->patient?->medical_record_number ?? 'pasien'));
-        $fileName = sprintf(
-            'MorningReport-%s-%s-%s.pptx',
-            $soapRecord->soap_code,
-            $safeMrn,
-            now()->format('YmdHis')
-        );
-        $relativeExportPath = 'ppt_exports/'.$fileName;
+        $resolvedCustomName = $this->sanitizeExportFileName($customFileName ?? $soapRecord->preferred_ppt_filename);
+
+        if ($resolvedCustomName !== null) {
+            $fileName = $resolvedCustomName;
+            $storageSlug = Str::slug(pathinfo($resolvedCustomName, PATHINFO_FILENAME));
+            if ($storageSlug === '') {
+                $storageSlug = 'morning-report';
+            }
+            $relativeExportPath = sprintf(
+                'ppt_exports/%s-%s-%s.pptx',
+                Str::limit($storageSlug, 80, ''),
+                now()->format('YmdHis'),
+                Str::lower(Str::random(4))
+            );
+        } else {
+            $safeMrn = Str::slug((string) ($soapRecord->patient?->medical_record_number ?? 'pasien'));
+            $fileName = sprintf(
+                'MorningReport-%s-%s-%s.pptx',
+                $soapRecord->soap_code,
+                $safeMrn,
+                now()->format('YmdHis')
+            );
+            $relativeExportPath = 'ppt_exports/'.$fileName;
+        }
+
         $absoluteExportPath = Storage::disk('local')->path($relativeExportPath);
 
         $result = $this->generateFromData($templateAbsPath, $absoluteExportPath, $placeholders, $imagePaths);
@@ -160,6 +207,10 @@ class PptGeneratorService
     ): array {
         if (! is_file($templatePath)) {
             throw new \RuntimeException("Template PPTX sumber tidak ditemukan: {$templatePath}");
+        }
+
+        if (! array_key_exists('exam_date_day_short', $placeholders) && array_key_exists('exam_date_short', $placeholders)) {
+            $placeholders['exam_date_day_short'] = $placeholders['exam_date_short'];
         }
 
         $entries = $this->readZipEntries($templatePath);
@@ -241,13 +292,38 @@ class PptGeneratorService
         $hospitalName = (string) $this->settings->get('hospital_name', config('ai_soap.hospital.name', 'RSUD Harapan Medika'));
         $reportTitle = (string) $this->settings->get('hospital_report_title', config('ai_soap.hospital.report_title', 'MORNING REPORT KLINIS'));
 
-        $orDash = static fn (?string $val): string => filled($val) ? trim((string) $val) : '-';
+        $orDash = fn (mixed $val): string => ($text = $this->flattenStructuredText($val)) !== '' ? $text : '-';
+        $isBlankText = function (mixed $val): bool {
+            $t = $this->flattenStructuredText($val);
 
-        $dxPrimary = $mr['dx_primary'] ?? [];
-        $dxSec1 = $mr['dx_secondary_1'] ?? [];
-        $dxSec2 = $mr['dx_secondary_2'] ?? [];
-        $dxSec3 = $mr['dx_secondary_3'] ?? [];
-        $dxComp = $mr['dx_complication'] ?? [];
+            return $t === '' || $t === '-' || str_starts_with($t, '[Belum terisi');
+        };
+        $preferMr = function (string $key, mixed $fallback) use ($mr, $orDash, $isBlankText): string {
+            $mrVal = $this->flattenStructuredText($mr[$key] ?? null);
+
+            return ! $isBlankText($mrVal) ? $mrVal : $orDash($fallback);
+        };
+        $pickNonEmpty = function (mixed $primary, mixed $fallback) use ($orDash, $isBlankText): string {
+            $primaryText = $this->flattenStructuredText($primary);
+
+            return ! $isBlankText($primaryText) ? $primaryText : $orDash($fallback);
+        };
+        $normalizeDx = static function (mixed $val) use ($isBlankText): array {
+            if (is_array($val)) {
+                return $val;
+            }
+            if (is_string($val) && ! $isBlankText($val)) {
+                return ['name' => trim($val)];
+            }
+
+            return [];
+        };
+
+        $dxPrimary = $normalizeDx($mr['dx_primary'] ?? null);
+        $dxSec1 = $normalizeDx($mr['dx_secondary_1'] ?? null);
+        $dxSec2 = $normalizeDx($mr['dx_secondary_2'] ?? null);
+        $dxSec3 = $normalizeDx($mr['dx_secondary_3'] ?? null);
+        $dxComp = $normalizeDx($mr['dx_complication'] ?? null);
 
         $secondaryLines = array_values(array_filter(array_map(
             'trim',
@@ -263,14 +339,149 @@ class PptGeneratorService
         $defaultPmx = $orDash($detail?->monitoring_plan ?: $detail?->follow_up_plan);
         $defaultEdu = $orDash($detail?->education);
 
+        $chiefComplaintVal = $orDash($detail?->chief_complaint);
+        $hpiVal = $preferMr('hpi', $detail?->history_of_present_illness);
+        $hospRaw = trim((string) ($detail?->hospitalization_history ?? ''));
+        $isNegativeHosp = $hospRaw === '' || (bool) preg_match('/^(gapernah|ga\s*pernah|tidak\s*pernah|tdk\s*pernah|belum\s*pernah|tidak\s*ada|disangkal|-)$/i', $hospRaw);
+        $pmhVal = $orDash(trim(implode("\n", array_filter([
+            $detail?->past_medical_history,
+            ! $isNegativeHosp ? 'Riwayat MRS: '.$hospRaw : null,
+        ]))));
+        $familyVal = $orDash($detail?->family_history);
+        $medVal = $orDash($detail?->medication_history);
+        $allergyVal = $orDash($detail?->allergy_history);
+        $socialVal = $orDash($detail?->social_history);
+
+        $headNeckVal = $orDash($detail?->exam_head_neck ?: $detail?->physical_examination);
+        $thoraxVal = $orDash($detail?->exam_thorax);
+        $abdomenVal = $orDash($detail?->exam_abdomen);
+        $extremitiesVal = $orDash($detail?->exam_extremities);
+
+        $labBloodSummaryVal = $orDash($detail?->lab_blood ?: ($mr['lab_blood_summary'] ?? null));
+        $labChemSummaryVal = $preferMr('lab_chemistry_summary', '-');
+        $labBloodImpressionVal = $preferMr('lab_blood_impression', $detail?->supporting_examination);
+        $labUrineSummaryVal = $orDash($detail?->lab_urine ?: ($mr['lab_urine_summary'] ?? null));
+        $labUrineImpressionVal = $preferMr('lab_urine_impression', '-');
+        $ekgVal = $orDash($detail?->ekg_findings);
+        $cxrVal = $orDash($detail?->cxr_findings);
+
+        $rpsSplit = $this->formatRpsBulletsForProblemTables($hpiVal);
+        $autoProblemSubj1 = "KU : {$chiefComplaintVal}\nRPS :\n{$rpsSplit['part1']}";
+
+        $bpStr = trim((string) ($detail?->blood_pressure ?? ''));
+        $hrStr = trim((string) ($detail?->heart_rate ?? ''));
+        $rrStr = trim((string) ($detail?->respiratory_rate ?? ''));
+        $spo2Str = trim((string) ($detail?->oxygen_saturation ?? ''));
+        $tempStr = trim((string) ($detail?->temperature ?? ''));
+
+        $ttvLines = array_filter([
+            $bpStr !== '' ? '  •  TD : '.(str_contains(strtolower($bpStr), 'mmhg') ? $bpStr : $bpStr.' mmHg') : null,
+            $hrStr !== '' ? '  •  Nadi : '.(preg_match('/x\s*\/\s*m/i', $hrStr) ? $hrStr : $hrStr.'x/menit') : null,
+            $rrStr !== '' ? '  •  RR : '.(preg_match('/x\s*\/\s*m/i', $rrStr) ? $rrStr : $rrStr.'x/menit') : null,
+            $spo2Str !== '' ? '  •  SpO2 : '.(str_contains($spo2Str, '%') ? $spo2Str : $spo2Str.'%') : null,
+            $tempStr !== '' ? '  •  Suhu : '.(preg_match('/°\s*C|C$/i', $tempStr) ? $tempStr : $tempStr.'°C') : null,
+        ]);
+
+        $abnormalHeadNeck = $this->extractAbnormalPhysicalFindings('head_neck', $headNeckVal);
+        $abnormalThorax = $this->extractAbnormalPhysicalFindings('thorax', $thoraxVal);
+        $abnormalAbdomen = $this->extractAbnormalPhysicalFindings('abdomen', $abdomenVal);
+        $abnormalExtremities = $this->extractAbnormalPhysicalFindings('extremities', $extremitiesVal);
+
+        $physExamLines = array_filter([
+            $abnormalHeadNeck !== '' ? "Kepala / Leher → {$abnormalHeadNeck}" : null,
+            $abnormalThorax !== '' ? "Thorax → {$abnormalThorax}" : null,
+            $abnormalAbdomen !== '' ? "Abdomen → {$abnormalAbdomen}" : null,
+            $abnormalExtremities !== '' ? "Ekstremitas → {$abnormalExtremities}" : null,
+        ]);
+
+        $labSplit = $labBloodImpressionVal !== '-'
+            ? $this->splitLabBloodImpression($labBloodImpressionVal)
+            : ['slide10' => '', 'slide11' => ''];
+
+        $slide10LabBlock = null;
+        if ($labSplit['slide10'] !== '') {
+            $slide10LabBlock = "Lab darah: {$labSplit['slide10']}";
+        } elseif ($labBloodSummaryVal !== '-') {
+            $slide10LabBlock = "Lab darah:\n{$labBloodSummaryVal}";
+        }
+
+        $obj1Blocks = array_filter([
+            implode("\n", array_filter([
+                "Keadaan Umum : {$orDash($detail?->general_condition)}",
+                "GCS : {$orDash($detail?->gcs)}",
+                $ttvLines !== [] ? "TTV\n".implode("\n", $ttvLines) : null,
+            ])),
+            $physExamLines !== [] ? implode("\n", $physExamLines) : null,
+            $slide10LabBlock,
+        ]);
+        $autoProblemObj1 = implode("\n\n", $obj1Blocks);
+
+        $obj2Parts = array_filter([
+            $labSplit['slide11'] !== '' ? "Lab darah (lanjutan):\n{$labSplit['slide11']}" : null,
+            $labUrineImpressionVal !== '-'
+                ? "Lab Urine: {$labUrineImpressionVal}"
+                : ($labUrineSummaryVal !== '-' ? "Lab Urine:\n{$labUrineSummaryVal}" : null),
+            $ekgVal !== '-' ? "EKG:\n{$ekgVal}" : null,
+            $cxrVal !== '-' ? "CXR:\n{$cxrVal}" : null,
+        ]);
+        $autoProblemObj2 = implode("\n\n", $obj2Parts);
+
+        $subj2Lines = array_filter([
+            $rpsSplit['part2'] !== '' ? $rpsSplit['part2'] : null,
+            "RPD : {$pmhVal}",
+            "RPK : {$familyVal}",
+            "RPO : {$medVal}",
+            "R. Alergi : {$allergyVal}",
+            "R. Sosial : {$socialVal}",
+        ]);
+        $autoProblemSubj2 = implode("\n", $subj2Lines);
+
+        $mrSubj1 = $this->flattenStructuredText($mr['problem_id_subjective_1'] ?? null);
+        $problemSubj1 = (! $isBlankText($mrSubj1) && (str_contains($mrSubj1, 'KU') || str_contains($mrSubj1, 'RPS')))
+            ? $mrSubj1
+            : $autoProblemSubj1;
+
+        $mrObj1 = $this->flattenStructuredText($mr['problem_id_objective_1'] ?? null);
+        $problemObj1 = (! $isBlankText($mrObj1) && (str_contains($mrObj1, 'TTV') || str_contains($mrObj1, 'GCS') || str_contains($mrObj1, 'TD')))
+            ? $mrObj1
+            : $autoProblemObj1;
+
+        $mrSubj2 = $this->flattenStructuredText($mr['problem_id_subjective_2'] ?? null);
+        $problemSubj2 = (! $isBlankText($mrSubj2) && str_contains($mrSubj2, 'RPD'))
+            ? $mrSubj2
+            : $autoProblemSubj2;
+
+        $mrObj2 = $this->flattenStructuredText($mr['problem_id_objective_2'] ?? null);
+        $problemObj2 = ! $isBlankText($mrObj2) ? $mrObj2 : $autoProblemObj2;
+
+        $tempProblemRaw = $pickNonEmpty(
+            $detail?->temporary_problem_list,
+            $pickNonEmpty($mr['temporary_problem_list'] ?? null, $detail?->medical_problems)
+        );
+        $tempProblemSplit = $this->splitProblemListAcrossSlides($tempProblemRaw === '-' ? '' : $tempProblemRaw);
+
+        $permFallback = trim(implode("\n", array_filter(array_merge(
+            [trim((string) ($detail?->diagnosis ?? ''))],
+            $secondaryLines,
+            $compLines
+        ))));
+        $permProblemRaw = $pickNonEmpty(
+            $detail?->permanent_problem_list,
+            $pickNonEmpty($mr['permanent_problem_list'] ?? null, $permFallback)
+        );
+        $permProblemSplit = $this->splitProblemListAcrossSlides($permProblemRaw === '-' ? '' : $permProblemRaw);
+
+        $examDateObj = $soapRecord->exam_date ?? now();
+
         return [
             'hospital_name' => $hospitalName,
             'report_title' => $reportTitle,
             'soap_code' => $soapRecord->soap_code,
             'department' => $orDash($soapRecord->department),
             'doctor_name' => $orDash($doctor?->full_name_with_title ?? $soapRecord->creator?->name),
-            'exam_date' => $soapRecord->exam_date?->translatedFormat('d F Y') ?? now()->format('d-m-Y'),
-            'exam_date_short' => $soapRecord->exam_date?->format('d/m/Y') ?? now()->format('d/m/Y'),
+            'exam_date' => $examDateObj->translatedFormat('d F Y'),
+            'exam_date_short' => $examDateObj->format('d/m/Y'),
+            'exam_date_day_short' => $examDateObj->locale('id')->translatedFormat('l, d/m/Y'),
             'patient_name' => $orDash($patient?->full_name),
             'mrn' => $orDash($patient?->medical_record_number),
             'gender' => $orDash($patient?->gender_label),
@@ -282,7 +493,7 @@ class PptGeneratorService
 
             'anamnesis_type' => $orDash($detail?->anamnesis_type ?: 'Autoanamnesis'),
             'subjective_summary' => $orDash($detail?->ai_subjective ?: $detail?->chief_complaint),
-            'chief_complaint' => $orDash($detail?->chief_complaint),
+            'chief_complaint' => $chiefComplaintVal,
             'complaint_onset' => $orDash($detail?->complaint_onset),
             'complaint_location' => $orDash($detail?->complaint_location),
             'complaint_quality' => $orDash($detail?->complaint_quality),
@@ -291,16 +502,13 @@ class PptGeneratorService
             'aggravating_factors' => $orDash($detail?->aggravating_factors),
             'relieving_factors' => $orDash($detail?->relieving_factors),
             'associated_symptoms' => $orDash($detail?->associated_symptoms),
-            'hpi' => $orDash($detail?->history_of_present_illness),
-            'pmh' => $orDash(trim(implode("\n", array_filter([
-                $detail?->past_medical_history,
-                filled($detail?->hospitalization_history) ? 'Riwayat MRS: '.$detail->hospitalization_history : null,
-            ])))),
+            'hpi' => $this->formatBulletLines($hpiVal, '•   '),
+            'pmh' => $this->formatBulletLines($pmhVal, '•   '),
             'hospitalization_history' => $orDash($detail?->hospitalization_history),
-            'family_history' => $orDash($detail?->family_history),
-            'medications' => $orDash($detail?->medication_history),
-            'allergies' => $orDash($detail?->allergy_history),
-            'social_history' => $orDash($detail?->social_history),
+            'family_history' => $this->formatBulletLines($familyVal, '•   '),
+            'medications' => $this->formatBulletLines($medVal, '•   '),
+            'allergies' => $allergyVal,
+            'social_history' => $socialVal,
 
             'general_condition' => $orDash($detail?->general_condition),
             'gcs' => $orDash($detail?->gcs),
@@ -311,32 +519,32 @@ class PptGeneratorService
             'temp' => $orDash($detail?->temperature),
             'vital_signs' => $detail ? $detail->vitalSignsSummary() : '-',
             'physical_exam' => $orDash($detail?->physical_examination ?: $detail?->ai_objective),
-            'exam_head_neck' => $orDash($detail?->exam_head_neck ?: $detail?->physical_examination),
-            'exam_thorax' => $orDash($detail?->exam_thorax),
-            'exam_abdomen' => $orDash($detail?->exam_abdomen),
-            'exam_extremities' => $orDash($detail?->exam_extremities),
+            'exam_head_neck' => $this->formatSlide5PhysicalExam('head_neck', $headNeckVal),
+            'exam_thorax' => $this->formatSlide5PhysicalExam('thorax', $thoraxVal),
+            'exam_abdomen' => $this->formatSlide5PhysicalExam('abdomen', $abdomenVal),
+            'exam_extremities' => $this->formatSlide5PhysicalExam('extremities', $extremitiesVal),
 
             'supporting_exam' => $orDash($detail?->supporting_examination),
             'lab_blood_table' => $orDash($detail?->lab_blood ?: 'Lampiran tabel hasil Darah Lengkap & Kimia Darah belum diunggah.'),
-            'lab_blood_summary' => $orDash($mr['lab_blood_summary'] ?? $detail?->lab_blood),
-            'lab_chemistry_summary' => $orDash($mr['lab_chemistry_summary'] ?? '-'),
-            'lab_blood_impression' => $orDash($mr['lab_blood_impression'] ?? $detail?->supporting_examination),
+            'lab_blood_summary' => $labBloodSummaryVal,
+            'lab_chemistry_summary' => $labChemSummaryVal,
+            'lab_blood_impression' => $labBloodImpressionVal,
             'lab_urine_table' => $orDash($detail?->lab_urine ?: 'Lampiran tabel hasil Urinalisa belum diunggah.'),
-            'lab_urine_summary' => $orDash($mr['lab_urine_summary'] ?? $detail?->lab_urine),
-            'lab_urine_impression' => $orDash($mr['lab_urine_impression'] ?? '-'),
+            'lab_urine_summary' => $labUrineSummaryVal,
+            'lab_urine_impression' => $labUrineImpressionVal,
             'ekg_image_note' => $orDash($detail?->ekg_findings ? 'Gambar EKG IGD (lihat catatan interpretasi di sebelah kanan)' : 'Gambar EKG belum diunggah.'),
-            'ekg_findings' => $orDash($mr['ekg_findings'] ?? $detail?->ekg_findings),
+            'ekg_findings' => $ekgVal,
             'cxr_image_note' => $orDash($detail?->cxr_findings ? 'Foto Thorax / CXR IGD (lihat interpretasi di sebelah kanan)' : 'Foto CXR belum diunggah.'),
-            'cxr_findings' => $orDash($mr['cxr_findings'] ?? $detail?->cxr_findings),
+            'cxr_findings' => $cxrVal,
 
-            'problem_id_subjective_1' => $orDash($mr['problem_id_subjective_1'] ?? ("KU: {$orDash($detail?->chief_complaint)}\nRPS: {$orDash($detail?->history_of_present_illness)}")),
-            'problem_id_objective_1' => $orDash($mr['problem_id_objective_1'] ?? ("KU: {$orDash($detail?->general_condition)}\nGCS: {$orDash($detail?->gcs)}\n{$detail?->vitalSignsSummary()}")),
-            'temporary_problem_list' => $orDash($mr['temporary_problem_list'] ?? $detail?->temporary_problem_list ?? $detail?->medical_problems),
-            'permanent_problem_list' => $orDash($mr['permanent_problem_list'] ?? $detail?->permanent_problem_list ?? $detail?->diagnosis),
-            'problem_id_subjective_2' => $orDash($mr['problem_id_subjective_2'] ?? ("RPD: {$orDash($detail?->past_medical_history)}\nRPK: {$orDash($detail?->family_history)}\nRPO: {$orDash($detail?->medication_history)}\nAlergi: {$orDash($detail?->allergy_history)}")),
-            'problem_id_objective_2' => $orDash($mr['problem_id_objective_2'] ?? ("Lab Urine: {$orDash($detail?->lab_urine)}\nCXR: {$orDash($detail?->cxr_findings)}")),
-            'temporary_problem_list_2' => $orDash($mr['temporary_problem_list_2'] ?? ''),
-            'permanent_problem_list_2' => $orDash($mr['permanent_problem_list_2'] ?? ''),
+            'problem_id_subjective_1' => $problemSubj1,
+            'problem_id_objective_1' => $problemObj1,
+            'temporary_problem_list' => $tempProblemSplit['part1'],
+            'permanent_problem_list' => $permProblemSplit['part1'],
+            'problem_id_subjective_2' => $problemSubj2,
+            'problem_id_objective_2' => $problemObj2,
+            'temporary_problem_list_2' => $tempProblemSplit['part2'],
+            'permanent_problem_list_2' => $permProblemSplit['part2'],
 
             'diagnosis' => $orDash($detail?->diagnosis ?: $detail?->ai_assessment),
             'differential_diagnosis' => $orDash($detail?->differential_diagnosis),
@@ -348,36 +556,757 @@ class PptGeneratorService
             'follow_up' => $orDash($detail?->follow_up_plan),
             'morning_report_narrative' => $orDash($soapRecord->approved_narrative ?: $soapRecord->ai_generated_narrative),
 
-            'dx_primary_name' => $orDash($dxPrimary['name'] ?? $detail?->diagnosis),
-            'dx_primary_pdx' => $orDash($dxPrimary['pdx'] ?? $defaultPdx),
-            'dx_primary_ptx' => $orDash($dxPrimary['ptx'] ?? $defaultPtx),
-            'dx_primary_pmx' => $orDash($dxPrimary['pmx'] ?? $defaultPmx),
-            'dx_primary_edu' => $orDash($dxPrimary['education'] ?? $defaultEdu),
+            'dx_primary_name' => $pickNonEmpty($dxPrimary['name'] ?? null, $detail?->diagnosis),
+            'dx_primary_pdx' => $pickNonEmpty($dxPrimary['pdx'] ?? null, $defaultPdx),
+            'dx_primary_ptx' => $pickNonEmpty($dxPrimary['ptx'] ?? null, $defaultPtx),
+            'dx_primary_pmx' => $pickNonEmpty($dxPrimary['pmx'] ?? null, $defaultPmx),
+            'dx_primary_edu' => $pickNonEmpty($dxPrimary['education'] ?? null, $defaultEdu),
 
-            'dx_secondary_1_name' => $orDash($dxSec1['name'] ?? ($secondaryLines[0] ?? '-')),
-            'dx_secondary_1_pdx' => $orDash($dxSec1['pdx'] ?? '-'),
-            'dx_secondary_1_ptx' => $orDash($dxSec1['ptx'] ?? '-'),
-            'dx_secondary_1_pmx' => $orDash($dxSec1['pmx'] ?? '-'),
-            'dx_secondary_1_edu' => $orDash($dxSec1['education'] ?? '-'),
+            'dx_secondary_1_name' => $pickNonEmpty($dxSec1['name'] ?? null, $secondaryLines[0] ?? '-'),
+            'dx_secondary_1_pdx' => $pickNonEmpty($dxSec1['pdx'] ?? null, '-'),
+            'dx_secondary_1_ptx' => $pickNonEmpty($dxSec1['ptx'] ?? null, '-'),
+            'dx_secondary_1_pmx' => $pickNonEmpty($dxSec1['pmx'] ?? null, '-'),
+            'dx_secondary_1_edu' => $pickNonEmpty($dxSec1['education'] ?? null, '-'),
 
-            'dx_secondary_2_name' => $orDash($dxSec2['name'] ?? ($secondaryLines[1] ?? '-')),
-            'dx_secondary_2_pdx' => $orDash($dxSec2['pdx'] ?? '-'),
-            'dx_secondary_2_ptx' => $orDash($dxSec2['ptx'] ?? '-'),
-            'dx_secondary_2_pmx' => $orDash($dxSec2['pmx'] ?? '-'),
-            'dx_secondary_2_edu' => $orDash($dxSec2['education'] ?? '-'),
+            'dx_secondary_2_name' => $pickNonEmpty($dxSec2['name'] ?? null, $secondaryLines[1] ?? '-'),
+            'dx_secondary_2_pdx' => $pickNonEmpty($dxSec2['pdx'] ?? null, '-'),
+            'dx_secondary_2_ptx' => $pickNonEmpty($dxSec2['ptx'] ?? null, '-'),
+            'dx_secondary_2_pmx' => $pickNonEmpty($dxSec2['pmx'] ?? null, '-'),
+            'dx_secondary_2_edu' => $pickNonEmpty($dxSec2['education'] ?? null, '-'),
 
-            'dx_secondary_3_name' => $orDash($dxSec3['name'] ?? ($secondaryLines[2] ?? '-')),
-            'dx_secondary_3_pdx' => $orDash($dxSec3['pdx'] ?? '-'),
-            'dx_secondary_3_ptx' => $orDash($dxSec3['ptx'] ?? '-'),
-            'dx_secondary_3_pmx' => $orDash($dxSec3['pmx'] ?? '-'),
-            'dx_secondary_3_edu' => $orDash($dxSec3['education'] ?? '-'),
+            'dx_secondary_3_name' => $pickNonEmpty($dxSec3['name'] ?? null, $secondaryLines[2] ?? '-'),
+            'dx_secondary_3_pdx' => $pickNonEmpty($dxSec3['pdx'] ?? null, '-'),
+            'dx_secondary_3_ptx' => $pickNonEmpty($dxSec3['ptx'] ?? null, '-'),
+            'dx_secondary_3_pmx' => $pickNonEmpty($dxSec3['pmx'] ?? null, '-'),
+            'dx_secondary_3_edu' => $pickNonEmpty($dxSec3['education'] ?? null, '-'),
 
-            'dx_complication_name' => $orDash($dxComp['name'] ?? ($compLines[0] ?? '-')),
-            'dx_complication_pdx' => $orDash($dxComp['pdx'] ?? '-'),
-            'dx_complication_ptx' => $orDash($dxComp['ptx'] ?? '-'),
-            'dx_complication_pmx' => $orDash($dxComp['pmx'] ?? '-'),
-            'dx_complication_edu' => $orDash($dxComp['education'] ?? '-'),
+            'dx_complication_name' => $pickNonEmpty($dxComp['name'] ?? null, $compLines[0] ?? '-'),
+            'dx_complication_pdx' => $pickNonEmpty($dxComp['pdx'] ?? null, '-'),
+            'dx_complication_ptx' => $pickNonEmpty($dxComp['ptx'] ?? null, '-'),
+            'dx_complication_pmx' => $pickNonEmpty($dxComp['pmx'] ?? null, '-'),
+            'dx_complication_edu' => $pickNonEmpty($dxComp['education'] ?? null, '-'),
         ];
+    }
+
+    protected function flattenStructuredText(mixed $val): string
+    {
+        if ($val === null || is_bool($val)) {
+            return '';
+        }
+
+        if (is_scalar($val)) {
+            return trim((string) $val);
+        }
+
+        if (! is_array($val) || $val === []) {
+            return '';
+        }
+
+        return implode("\n", $this->flattenStructuredLines($val));
+    }
+
+    /**
+     * Flatten nested AI/structured arrays (string lists, titled objects, or associative maps) into clean lines.
+     *
+     * @return list<string>
+     */
+    protected function flattenStructuredLines(array $items): array
+    {
+        $lines = [];
+        $headingKeys = ['title', 'name', 'problem', 'diagnosis', 'header', 'heading', 'label', 'kategori', 'masalah'];
+        $wrapperKeys = ['text', 'value', 'content', 'summary', 'description'];
+
+        if (! array_is_list($items)) {
+            $heading = '';
+            $consumedKey = null;
+            foreach ($headingKeys as $hKey) {
+                if (isset($items[$hKey]) && is_scalar($items[$hKey]) && ! is_bool($items[$hKey])) {
+                    $candidate = trim((string) $items[$hKey]);
+                    if ($candidate !== '') {
+                        $heading = $candidate;
+                        $consumedKey = $hKey;
+                        break;
+                    }
+                }
+            }
+
+            if ($heading !== '') {
+                $lines[] = $heading;
+                foreach ($items as $subKey => $subVal) {
+                    if ($subKey === $consumedKey) {
+                        continue;
+                    }
+                    $subLines = $subVal === null || is_bool($subVal)
+                        ? []
+                        : (is_array($subVal) ? $this->flattenStructuredLines($subVal) : array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', (string) $subVal) ?: [])));
+                    foreach ($subLines as $subLine) {
+                        $lines[] = preg_match('/^([-•*]|\d+\.)\s/', $subLine) ? $subLine : '- '.$subLine;
+                    }
+                }
+
+                return $lines;
+            }
+
+            foreach ($items as $key => $subVal) {
+                $subLines = $subVal === null || is_bool($subVal)
+                    ? []
+                    : (is_array($subVal) ? $this->flattenStructuredLines($subVal) : array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', (string) $subVal) ?: [])));
+                if ($subLines === []) {
+                    continue;
+                }
+
+                $keyStr = trim((string) $key);
+                if (is_string($key) && $keyStr !== '' && ! ctype_digit($keyStr) && ! in_array(strtolower($keyStr), $wrapperKeys, true)) {
+                    if (is_array($subVal)) {
+                        $lines[] = $keyStr;
+                        foreach ($subLines as $subLine) {
+                            $lines[] = preg_match('/^([-•*]|\d+\.)\s/', $subLine) ? $subLine : '- '.$subLine;
+                        }
+                    } else {
+                        $lines[] = $keyStr.': '.implode(' ', $subLines);
+                    }
+                } else {
+                    foreach ($subLines as $subLine) {
+                        $lines[] = $subLine;
+                    }
+                }
+            }
+
+            return $lines;
+        }
+
+        foreach ($items as $item) {
+            if ($item === null || is_bool($item)) {
+                continue;
+            }
+            if (is_array($item)) {
+                foreach ($this->flattenStructuredLines($item) as $nestedLine) {
+                    if ($nestedLine !== '') {
+                        $lines[] = $nestedLine;
+                    }
+                }
+            } else {
+                $text = trim((string) $item);
+                if ($text !== '') {
+                    $lines[] = $text;
+                }
+            }
+        }
+
+        return $lines;
+    }
+
+    /**
+     * Format Slide 2 RPS text into "- " bullets and split cleanly across Slide 10 & Slide 11 if long.
+     *
+     * @return array{part1: string, part2: string}
+     */
+    protected function formatRpsBulletsForProblemTables(string $hpi): array
+    {
+        $clean = trim($hpi);
+        if ($clean === '' || $clean === '-') {
+            return ['part1' => '-', 'part2' => ''];
+        }
+
+        $rawLines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $clean) ?: [])));
+        $items = [];
+        foreach ($rawLines as $line) {
+            $stripped = ltrim($line, "-•●* \t");
+            if ($stripped === '') {
+                continue;
+            }
+            if (count($rawLines) <= 2 && mb_strlen($stripped) > 160) {
+                $sentences = array_values(array_filter(array_map('trim', preg_split('/(?<=[.!?])\s+/', $stripped) ?: [])));
+                foreach ($sentences as $sentence) {
+                    if ($sentence !== '') {
+                        $items[] = $sentence;
+                    }
+                }
+            } else {
+                $items[] = $stripped;
+            }
+        }
+
+        if ($items === []) {
+            return ['part1' => '-', 'part2' => ''];
+        }
+
+        $part1 = [];
+        $part2 = [];
+        $chars = 0;
+        foreach ($items as $item) {
+            $bullet = '- '.$item;
+            if (count($part1) < 5 && ($chars + mb_strlen($bullet) <= 620 || $part1 === [])) {
+                $part1[] = $bullet;
+                $chars += mb_strlen($bullet);
+            } else {
+                $part2[] = $bullet;
+            }
+        }
+
+        return [
+            'part1' => implode("\n", $part1),
+            'part2' => implode("\n", $part2),
+        ];
+    }
+
+    /**
+     * Extract only abnormal/positive physical exam findings for Slide 10 Objektif.
+     */
+    protected function extractAbnormalPhysicalFindings(string $region, string $text): string
+    {
+        $clean = trim($text);
+        if ($clean === '' || $clean === '-') {
+            return '';
+        }
+
+        $findings = [];
+        $seen = [];
+        $push = static function (string $item) use (&$findings, &$seen): void {
+            $trimmed = trim($item, " \t\n\r\0\x0B.,;");
+            if ($trimmed === '') {
+                return;
+            }
+            $key = mb_strtolower($trimmed);
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $findings[] = $trimmed;
+            }
+        };
+
+        $working = $clean;
+        if ($region === 'head_neck') {
+            if (preg_match('/(?:A\/I\/C\/D|Anemis\/Icterus\/Cyanosis\/Dyspne[au])\s*:\s*([+\-])\s*\/\s*([+\-])\s*\/\s*([+\-])\s*\/\s*([+\-])/i', $working, $m)) {
+                $labels = ['Anemis', 'Ikterus', 'Sianosis', 'Dyspnea'];
+                foreach ([1, 2, 3, 4] as $idx) {
+                    if ($m[$idx] === '+') {
+                        $push($labels[$idx - 1].' (+)');
+                    }
+                }
+                $working = str_replace($m[0], '', $working);
+            }
+        }
+
+        $clauses = preg_split('/[.;\n]+|,/', $working) ?: [];
+        $normalPatterns = [
+            '/\(-\s*\/?\s*-?\)\s*$/u',
+            '/\(\s*-\s*\)\s*$/u',
+            '/-\s*\/\s*-\s*$/u',
+            '/:\s*-\s*$/u',
+            '/tidak\s+(?:teraba|nampak|tampak|ada|ditemukan|didapatkan)/i',
+            '/dalam\s+batas\s+normal/i',
+            '/^(?:normal|simetris(?:\s*\(\+\))?|soepl|supel|timpani|tympani)$/i',
+            '/^S1\s*\/?\s*S2\s+tunggal(?:\s+reguler)?$/i',
+            '/^Vesikuler\s*(?:\(?\s*\+\s*\/\s*\+\s*\)?)?$/i',
+            '/^Sonor\s*(?:\/\s*Sonor|\(?\s*\+\s*\/\s*\+\s*\)?)?$/i',
+            '/^(?:fremitus\s+(?:raba|suara)(?:\s+(?:dan|&)\s+(?:raba|suara))?\s+sama(?:\s+D\s*\/\s*S)?|batas\s+jantung\s+normal)$/i',
+            '/^(?:gerak\s+(?:dinding\s+)?dada\s+simetris|gerak\s+nafas\s+dada\s+sama|bising\s+usus\s*\(\+\)\s*normal|turgor\s+kulit\s+normal|crt\s*<\s*2\s*(?:detik|dtk|s))$/i',
+            '/^(?:akral\s+hangat\s+kering\s+merah|akral\s+hkm)$/i',
+        ];
+
+        foreach ($clauses as $clause) {
+            $piece = ltrim(trim($clause), "-•●○* \t");
+            if ($piece === '') {
+                continue;
+            }
+            // Strip section/sub-region labels like "Cor:", "Pulmo:", "Cor - I:", "Pulmo - P:", "I:", "P:", "A:", "Ekstremitas atas:"
+            $piece = preg_replace('/^(?:(?:Cor|Pulmo|Kepala\s*\/\s*Leher|Abdomen|Ekstremitas(?:\s+(?:atas|bawah)(?:\s*(?:dan|&)\s*bawah)?)?)\s*(?:[:\-]\s*)+)+/i', '', $piece) ?? $piece;
+            $piece = preg_replace('/^(?:(?:P\/P|[IPA])\s*:\s*)+/i', '', trim($piece)) ?? $piece;
+            $piece = trim($piece);
+            if ($piece === '') {
+                continue;
+            }
+
+            $isNormal = false;
+            foreach ($normalPatterns as $pattern) {
+                if (preg_match($pattern, $piece)) {
+                    $isNormal = true;
+                    break;
+                }
+            }
+            if ($isNormal) {
+                continue;
+            }
+
+            // Skip bare negative flags like "Anemis (-)"
+            if (preg_match('/\(-\)\s*$/', $piece)) {
+                continue;
+            }
+
+            $push($piece);
+        }
+
+        return implode(', ', $findings);
+    }
+
+    /**
+     * Split multi-sentence Lab Blood impression cleanly across Slide 10 & Slide 11 Objektif.
+     *
+     * @return array{slide10: string, slide11: string}
+     */
+    protected function splitLabBloodImpression(string $impression): array
+    {
+        $clean = trim($impression);
+        if ($clean === '' || $clean === '-') {
+            return ['slide10' => '', 'slide11' => ''];
+        }
+
+        $lines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $clean) ?: [])));
+        $sentences = [];
+        foreach ($lines as $line) {
+            $stripped = ltrim($line, "-•●* \t");
+            $parts = array_values(array_filter(array_map('trim', preg_split('/(?<=[.!?])\s+/', $stripped) ?: [])));
+            foreach ($parts as $part) {
+                if ($part !== '') {
+                    $sentences[] = $part;
+                }
+            }
+        }
+
+        if ($sentences === []) {
+            return ['slide10' => $clean, 'slide11' => ''];
+        }
+
+        if (count($sentences) === 1) {
+            return ['slide10' => $sentences[0], 'slide11' => ''];
+        }
+
+        $splitIndex = (int) ceil(count($sentences) / 2);
+        $firstHalf = array_slice($sentences, 0, $splitIndex);
+        $secondHalf = array_slice($sentences, $splitIndex);
+
+        $slide10 = implode(' ', $firstHalf);
+        $slide11 = implode("\n", array_map(static fn (string $sentence): string => '- '.$sentence, $secondHalf));
+
+        return [
+            'slide10' => $slide10,
+            'slide11' => $slide11,
+        ];
+    }
+
+    /**
+     * Split very long Temporary/Permanent Problem List across Slide 10 and Slide 11.
+     *
+     * @return array{part1: string, part2: string}
+     */
+    protected function splitProblemListAcrossSlides(string $text, int $maxLines = 14, int $maxChars = 750): array
+    {
+        $clean = trim($text);
+        if ($clean === '' || $clean === '-') {
+            return ['part1' => '', 'part2' => ''];
+        }
+
+        $lines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $clean) ?: [])));
+        if (count($lines) <= $maxLines && mb_strlen($clean) <= $maxChars) {
+            return ['part1' => $clean, 'part2' => ''];
+        }
+
+        // Group heading lines with their subsequent sub-bullet lines so Permanent Problem headings stay with points.
+        $blocks = [];
+        foreach ($lines as $line) {
+            $isSubBullet = (bool) preg_match('/^[-•●*]\s+/', $line);
+            if ($isSubBullet && $blocks !== []) {
+                $blocks[count($blocks) - 1][] = $line;
+            } else {
+                $blocks[] = [$line];
+            }
+        }
+
+        $part1 = [];
+        $part2 = [];
+        $chars = 0;
+        foreach ($blocks as $block) {
+            $blockText = implode("\n", $block);
+            $blockLines = count($block);
+            $blockLen = mb_strlen($blockText);
+            if ($part2 === [] && count($part1) + $blockLines <= $maxLines && ($chars + $blockLen <= $maxChars || $part1 === [])) {
+                foreach ($block as $bLine) {
+                    $part1[] = $bLine;
+                }
+                $chars += $blockLen + 1;
+            } else {
+                foreach ($block as $bLine) {
+                    $part2[] = $bLine;
+                }
+            }
+        }
+
+        return [
+            'part1' => implode("\n", $part1),
+            'part2' => implode("\n", $part2),
+        ];
+    }
+
+    /**
+     * Format multi-line or comma-delimited text into clean bulleted lines for Slides 2 & 3.
+     */
+    protected function formatBulletLines(string $text, string $bullet = '•   '): string
+    {
+        $clean = trim($text);
+        if ($clean === '' || $clean === '-') {
+            return '-';
+        }
+
+        $rawLines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $clean) ?: [])));
+        $items = [];
+        foreach ($rawLines as $line) {
+            $stripped = ltrim($line, "-•●* \t");
+            if ($stripped !== '') {
+                $items[] = $bullet.$stripped;
+            }
+        }
+
+        return $items !== [] ? implode("\n", $items) : $clean;
+    }
+
+    /**
+     * Format regional physical exam text into hierarchical bullet lines for Slide 5.
+     */
+    protected function formatSlide5PhysicalExam(string $region, string $text): string
+    {
+        $clean = trim($text);
+        if ($clean === '' || $clean === '-') {
+            return '-';
+        }
+
+        // Normalize existing bullet markers so both prose and semi-bulleted DB records render consistently.
+        $clean = preg_replace('/^[ \t]*[•○●*][ \t]*/mu', '', $clean) ?? $clean;
+        $clean = trim($clean);
+        if ($clean === '' || $clean === '-') {
+            return '-';
+        }
+
+        if ($region === 'head_neck') {
+            return $this->formatSlide5HeadNeck($clean);
+        }
+
+        if ($region === 'thorax') {
+            return $this->formatSlide5Thorax($clean);
+        }
+
+        if ($region === 'abdomen') {
+            return $this->formatSlide5Abdomen($clean);
+        }
+
+        if ($region === 'extremities') {
+            return $this->formatSlide5Extremities($clean);
+        }
+
+        return $this->formatBulletLines($clean, '•   ');
+    }
+
+    protected function formatSlide5HeadNeck(string $clean): string
+    {
+        $lines = [];
+        $working = $clean;
+
+        if (preg_match('/(?:A\/I\/C\/D|Anemis\/Icterus\/Cyanosis\/Dyspne[au])\s*:\s*([^\n.,;]+)/i', $working, $m)) {
+            $lines[] = '•   A/I/C/D : '.trim($m[1]);
+            $working = str_replace($m[0], '', $working);
+        } else {
+            $flags = ['a' => null, 'i' => null, 'c' => null, 'd' => null];
+            $flagPatterns = [
+                'a' => '/(?:konjungtiva\s+)?anemis?\s*\(\s*([+\-])\s*\)/i',
+                'i' => '/(?:sklera\s+)?(?:ikterik|ikterus|icterus)\s*\(\s*([+\-])\s*\)/i',
+                'c' => '/(?:sianosis|cyanosis)\s*\(\s*([+\-])\s*\)/i',
+                'd' => '/(?:dispnea|dyspnea|dyspneu)\s*\(\s*([+\-])\s*\)/i',
+            ];
+            foreach ($flagPatterns as $key => $pattern) {
+                if (preg_match($pattern, $working, $fm)) {
+                    $flags[$key] = $fm[1];
+                    $working = str_replace($fm[0], '', $working);
+                }
+            }
+            if (in_array('+', $flags, true) || in_array('-', $flags, true)) {
+                $lines[] = sprintf(
+                    '•   A/I/C/D : %s/%s/%s/%s',
+                    $flags['a'] ?? '-',
+                    $flags['i'] ?? '-',
+                    $flags['c'] ?? '-',
+                    $flags['d'] ?? '-'
+                );
+            }
+        }
+
+        $parts = array_values(array_filter(array_map(
+            'trim',
+            preg_split('/[.\n;]+|(?<=\))\s*,\s*|,(?=\s*(?:Pembesaran|Deviasi|Faring|Mukosa|Peningkatan|JVP|KGB))/iu', $working) ?: []
+        )));
+
+        foreach ($parts as $part) {
+            $stripped = trim(ltrim($part, "-•●* \t"), " \t,");
+            if ($stripped === '') {
+                continue;
+            }
+            if (preg_match('/^Pembesaran\s+kelenjar\s+tiroid(?:\s+D\s*\/\s*S)?\s*(?::\s*([+\-](?:\s*\/\s*[+\-])?)|\(\s*([+\-](?:\s*\/\s*[+\-])?)\s*\))$/iu', $stripped, $tm)) {
+                $val = trim((string) (($tm[1] ?? '') !== '' ? $tm[1] : ($tm[2] ?? '-')));
+                if ($val === '-' || $val === '+') {
+                    $val = $val.'/'.$val;
+                }
+                $lines[] = '•   Pembesaran kelenjar tiroid D/S: '.str_replace(' ', '', $val);
+            } elseif (preg_match('/^Deviasi\s+trakea\s*(?::\s*([+\-])|\(\s*([+\-])\s*\))$/iu', $stripped, $dm)) {
+                $val = trim((string) (($dm[1] ?? '') !== '' ? $dm[1] : ($dm[2] ?? '-')));
+                $lines[] = '•   Deviasi trakea : '.$val;
+            } else {
+                $lines[] = '•   '.$stripped;
+            }
+        }
+
+        return $lines !== [] ? implode("\n", $lines) : '•   '.$clean;
+    }
+
+    protected function formatSlide5Thorax(string $clean): string
+    {
+        $corItems = [];
+        $pulmoItems = [];
+
+        $rawLines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $clean) ?: [])));
+        $hasChecklistPrefix = false;
+        foreach ($rawLines as $line) {
+            if (preg_match('/^(Cor|Pulmo)\s*-\s*(.+)$/iu', $line)) {
+                $hasChecklistPrefix = true;
+                break;
+            }
+        }
+
+        if ($hasChecklistPrefix) {
+            foreach ($rawLines as $line) {
+                $stripped = ltrim($line, "-•●○* \t");
+                if (preg_match('/^Cor\s*[:\-]\s*(.+)$/iu', $stripped, $m)) {
+                    $corItems[] = trim($m[1]);
+                } elseif (preg_match('/^Pulmo\s*[:\-]\s*(.+)$/iu', $stripped, $m)) {
+                    $pulmoItems[] = trim($m[1]);
+                }
+            }
+        } else {
+            $sections = preg_split('/\b(Cor|Pulmo)\s*:\s*/i', $clean, -1, PREG_SPLIT_DELIM_CAPTURE | PREG_SPLIT_NO_EMPTY);
+            if (is_array($sections) && count($sections) >= 2) {
+                for ($idx = 0; $idx < count($sections); $idx++) {
+                    $token = trim($sections[$idx]);
+                    if (preg_match('/^(Cor|Pulmo)$/i', $token) && isset($sections[$idx + 1])) {
+                        $body = trim($sections[$idx + 1], " \t\n\r\0\x0B.");
+                        $items = array_values(array_filter(array_map('trim', preg_split('/;\s*|\n+/', $body) ?: [])));
+                        if (strtolower($token) === 'cor') {
+                            $corItems = array_merge($corItems, $items);
+                        } else {
+                            $pulmoItems = array_merge($pulmoItems, $items);
+                        }
+                        $idx++;
+                    }
+                }
+            }
+        }
+
+        if ($corItems === [] && $pulmoItems === []) {
+            return $this->formatBulletLines($clean, '•   ');
+        }
+
+        $lines = [];
+        if ($corItems !== []) {
+            $lines[] = '•   Cor';
+            foreach ($this->normalizeThoraxSectionItems('cor', $corItems) as $sub) {
+                $lines[] = '    ○   '.$sub;
+            }
+        }
+        if ($pulmoItems !== []) {
+            $lines[] = '•   Pulmo';
+            foreach ($this->normalizeThoraxSectionItems('pulmo', $pulmoItems) as $sub) {
+                $lines[] = '    ○   '.$sub;
+            }
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Normalize Cor or Pulmo findings into I, P, P, A lines.
+     *
+     * @param  list<string>  $items
+     * @return list<string>
+     */
+    protected function normalizeThoraxSectionItems(string $section, array $items): array
+    {
+        $cleanItems = array_values(array_filter(array_map(
+            static fn (string $s): string => ltrim(trim($s), "-•●○* \t"),
+            $items
+        )));
+
+        $explicitCount = 0;
+        foreach ($cleanItems as $item) {
+            if (preg_match('/^[IPA]\s*:/i', $item)) {
+                $explicitCount++;
+            }
+        }
+
+        if ($explicitCount > 0 && $explicitCount === count($cleanItems)) {
+            return array_map(
+                static fn (string $item): string => preg_replace('/^([IPA])\s*:\s*/i', '$1 : ', $item) ?? $item,
+                $cleanItems
+            );
+        }
+
+        $buckets = ['I' => [], 'P1' => [], 'P2' => [], 'A' => [], 'extra' => []];
+        $clauses = [];
+        foreach ($cleanItems as $item) {
+            if (preg_match('/^([IPA])\s*:\s*(.+)$/i', $item, $m)) {
+                $letter = strtoupper($m[1]);
+                if ($letter === 'I') {
+                    $buckets['I'][] = trim($m[2]);
+                } elseif ($letter === 'A') {
+                    $buckets['A'][] = trim($m[2]);
+                } elseif ($buckets['P1'] === []) {
+                    $buckets['P1'][] = trim($m[2]);
+                } else {
+                    $buckets['P2'][] = trim($m[2]);
+                }
+
+                continue;
+            }
+
+            foreach (preg_split('/\s*,\s*/', $item) ?: [] as $part) {
+                $trimmed = trim($part);
+                if ($trimmed !== '') {
+                    $clauses[] = $trimmed;
+                }
+            }
+        }
+
+        foreach ($clauses as $clause) {
+            $lower = mb_strtolower($clause);
+            if ($section === 'cor') {
+                if (preg_match('/ictus\s+cordis\s+(tidak\s+)?(tampak|nampak)\s+dan\s+(tidak\s+)?teraba/i', $clause, $im)) {
+                    $verbI = strtolower($im[2]);
+                    $negI = ! empty($im[1]) ? "tidak {$verbI}" : $verbI;
+                    $negP = ! empty($im[3]) ? 'tidak teraba' : 'teraba';
+                    $buckets['I'][] = "Ictus cordis {$negI}";
+                    $buckets['P1'][] = "Ictus cordis {$negP}";
+                } elseif (preg_match('/(?:dinding\s+dada|tampak|nampak|terlihat|voussure)/i', $lower)) {
+                    $buckets['I'][] = $clause;
+                } elseif (preg_match('/(?:teraba|thrill|heave|kuat\s+angkat)/i', $lower)) {
+                    $buckets['P1'][] = $clause;
+                } elseif (preg_match('/(?:batas\s+jantung)/i', $lower)) {
+                    $buckets['P2'][] = $clause;
+                } elseif (preg_match('/(?:s1|s2|tunggal|reguler|murmur|gallop|bunyi\s+jantung|bising\s+jantung)/i', $lower)) {
+                    $buckets['A'][] = $clause;
+                } else {
+                    $buckets['extra'][] = $clause;
+                }
+            } else {
+                if (preg_match('/(?:gerak\s+(?:dinding\s+)?dada|dinding\s+dada|retraksi|pengembangan)/i', $lower)) {
+                    $buckets['I'][] = $clause;
+                } elseif (preg_match('/(?:fremitus|gerak\s+naf?as|krepitasi)/i', $lower)) {
+                    $buckets['P1'][] = $clause;
+                } elseif (preg_match('/(?:sonor|hipersonor|redup|pekak|timpani)/i', $lower)) {
+                    $buckets['P2'][] = $clause;
+                } elseif (preg_match('/(?:vesikuler|vesikular|rh?onk?h?i|rh?onch?i|wheezing|suara\s+naf?as|bronkovesikuler|stridor)/i', $lower)) {
+                    $buckets['A'][] = $clause;
+                } else {
+                    $buckets['extra'][] = $clause;
+                }
+            }
+        }
+
+        $result = [];
+        foreach (['I' => 'I', 'P1' => 'P', 'P2' => 'P', 'A' => 'A'] as $key => $label) {
+            if ($buckets[$key] !== []) {
+                $result[] = $label.' : '.implode(', ', $buckets[$key]);
+            }
+        }
+        foreach ($buckets['extra'] as $extra) {
+            $result[] = $extra;
+        }
+
+        return $result !== [] ? $result : $cleanItems;
+    }
+
+    protected function formatSlide5Abdomen(string $clean): string
+    {
+        $rawParts = array_values(array_filter(array_map(
+            static fn (string $s): string => ltrim(trim($s), "-•●○* \t"),
+            preg_split('/;\s*|\n+/', $clean) ?: []
+        )));
+
+        $explicitCount = 0;
+        $hasCombinedPP = false;
+        foreach ($rawParts as $part) {
+            if (preg_match('/^P\/P\s*:/i', $part)) {
+                $hasCombinedPP = true;
+            } elseif (preg_match('/^[IAP]\s*:/i', $part)) {
+                $explicitCount++;
+            }
+        }
+
+        if (! $hasCombinedPP && $explicitCount > 0 && $explicitCount >= count($rawParts) - 1) {
+            return implode("\n", array_map(
+                static fn (string $p): string => '•   '.(preg_replace('/^([IAP])\s*:\s*/i', '$1 : ', $p) ?? $p),
+                $rawParts
+            ));
+        }
+
+        $buckets = ['I' => [], 'A' => [], 'P1' => [], 'P2' => [], 'extra' => []];
+        $clauses = [];
+        foreach ($rawParts as $part) {
+            if (preg_match('/^([IA])\s*:\s*(.+)$/i', $part, $m)) {
+                $buckets[strtoupper($m[1])][] = trim($m[2]);
+
+                continue;
+            }
+            $body = preg_replace('/^(?:P\/P|[IPA])\s*:\s*/i', '', $part) ?? $part;
+            foreach (preg_split('/\s*,\s*/', $body) ?: [] as $sub) {
+                $trimmed = trim($sub);
+                if ($trimmed !== '') {
+                    $clauses[] = $trimmed;
+                }
+            }
+        }
+
+        foreach ($clauses as $clause) {
+            $lower = mb_strtolower($clause);
+            if (preg_match('/(?:distend|distensi|simetris|scar|sikatriks|striae|cembung|datar)/i', $lower)) {
+                $buckets['I'][] = $clause;
+            } elseif (preg_match('/(?:bising\s+usus|peristaltik|metallic|bruit)/i', $lower)) {
+                $buckets['A'][] = $clause;
+            } elseif (preg_match('/(?:timpani|tympani|undulasi|shifting\s+dullness|pekak)/i', $lower)) {
+                $buckets['P1'][] = $clause;
+            } elseif (preg_match('/(?:redup|supel|soepl|massa|hepatomegal|splenomegal|hepatosplenomegal|hepar|lien|nyeri\s+tekan|defans)/i', $lower)) {
+                $buckets['P2'][] = $clause;
+            } else {
+                $buckets['extra'][] = $clause;
+            }
+        }
+
+        $lines = [];
+        foreach (['I' => 'I', 'A' => 'A', 'P1' => 'P', 'P2' => 'P'] as $key => $label) {
+            if ($buckets[$key] !== []) {
+                $lines[] = '•   '.$label.' : '.implode(', ', $buckets[$key]);
+            }
+        }
+        foreach ($buckets['extra'] as $extra) {
+            $lines[] = '•   '.$extra;
+        }
+
+        return $lines !== [] ? implode("\n", $lines) : $this->formatBulletLines($clean, '•   ');
+    }
+
+    protected function formatSlide5Extremities(string $clean): string
+    {
+        $parts = array_values(array_filter(array_map(
+            static fn (string $p): string => rtrim(ltrim(trim($p), "-•●○* \t"), '.'),
+            preg_split('/\n+|;\s*|(?<=normal)\.\s+|(?<=paha)\.\s+|\.\s+(?=Ekstremitas)/i', $clean) ?: []
+        )));
+
+        $lines = [];
+        foreach ($parts as $part) {
+            if (preg_match('/^Ekstremitas\s+atas\s+(?:dan|&)\s+bawah\s*(?::\s*|\s+)(.+)$/iu', $part, $m)) {
+                $detail = ucfirst(trim($m[1]));
+                $lines[] = '•   Ekstremitas atas: '.$detail;
+                $lines[] = '•   Ekstremitas bawah: '.$detail;
+            } elseif ($part !== '') {
+                $lines[] = '•   '.$part;
+            }
+        }
+
+        return $lines !== [] ? implode("\n", $lines) : '•   '.$clean;
     }
 
     protected function readZipEntries(string $pptxPath): array
@@ -839,6 +1768,18 @@ class PptGeneratorService
                 $text
             );
 
+            if (
+                preg_match('/\{\{\s*lab_blood_impression\s*\}\}/', $text)
+                && $xpath->query('./a:pPr/a:buChar', $paragraph)->length > 0
+                && ! str_contains((string) $replaced, "\n")
+            ) {
+                $impSplit = $this->splitLabBloodImpression((string) $replaced);
+                if ($impSplit['slide10'] !== '' && $impSplit['slide11'] !== '') {
+                    $impPart2 = ltrim(preg_replace('/\r?\n-\s+/', "\n", $impSplit['slide11']) ?? $impSplit['slide11'], "- \t");
+                    $replaced = $impSplit['slide10']."\n".$impPart2;
+                }
+            }
+
             $paragraphsToExpand[] = ['node' => $paragraph, 'text' => (string) $replaced];
         }
 
@@ -853,20 +1794,23 @@ class PptGeneratorService
             $pPr = $xpath->query('./a:pPr', $p)->item(0);
             $firstRPr = $xpath->query('./a:r/a:rPr', $p)->item(0);
             $lines = explode("\n", str_replace(["\r\n", "\r"], "\n", $item['text']));
+            $inTable = $parentTxBody->parentNode instanceof DOMElement && $parentTxBody->parentNode->localName === 'tc';
 
             if ($parentTxBody instanceof DOMElement && $parentTxBody->namespaceURI === self::NS_P) {
                 $this->ensureBodyAutofit($dom, $xpath, $parentTxBody);
             }
 
+            $lineCount = count($lines);
             foreach ($lines as $idx => $lineText) {
+                $linePPr = $this->cloneParagraphPropertiesForLine($xpath, $pPr, $idx, $lineCount);
                 if ($idx === 0) {
-                    $this->rebuildParagraphContent($dom, $p, $pPr, $firstRPr, $lineText);
+                    while ($p->firstChild) {
+                        $p->removeChild($p->firstChild);
+                    }
+                    $this->applyListFormattingToParagraph($dom, $xpath, $p, $linePPr instanceof DOMElement ? $linePPr : null, $firstRPr, $lineText, $inTable);
                 } else {
                     $newP = $dom->createElementNS(self::NS_A, 'a:p');
-                    if ($pPr) {
-                        $newP->appendChild($pPr->cloneNode(true));
-                    }
-                    $this->appendRunToParagraph($dom, $newP, $firstRPr, $lineText);
+                    $this->applyListFormattingToParagraph($dom, $xpath, $newP, $linePPr instanceof DOMElement ? $linePPr : null, $firstRPr, $lineText, $inTable);
                     $parentTxBody->insertBefore($newP, $p->nextSibling);
                     $p = $newP;
                 }
@@ -874,6 +1818,206 @@ class PptGeneratorService
         }
 
         return $dom->saveXML();
+    }
+
+    /**
+     * Format paragraph bullets, numbered hanging indents, and justification in DrawingML XML.
+     */
+    protected function applyListFormattingToParagraph(
+        DOMDocument $dom,
+        DOMXPath $xpath,
+        DOMElement $p,
+        ?DOMElement $pPr,
+        ?\DOMNode $rPr,
+        string $text,
+        bool $inTable
+    ): void {
+        $hasTemplateBullet = $pPr instanceof DOMElement && $xpath->query('./a:buChar', $pPr)->length > 0;
+
+        if ($hasTemplateBullet) {
+            $trimmed = trim($text);
+            if ($trimmed === '' || $trimmed === '-') {
+                $pPr->removeAttribute('marL');
+                $pPr->removeAttribute('indent');
+                foreach ($xpath->query('./a:buFont|./a:buChar', $pPr) as $node) {
+                    $pPr->removeChild($node);
+                }
+                $this->finalizePPrOrder($xpath, $pPr);
+                $p->appendChild($pPr);
+                $this->appendRunToParagraph($dom, $p, $rPr, $text);
+
+                return;
+            }
+
+            $cleanText = preg_replace('/^\s*[-•●*]\s+/u', '', $text) ?? $text;
+            $this->finalizePPrOrder($xpath, $pPr);
+            $p->appendChild($pPr);
+            $this->appendRunToParagraph($dom, $p, $rPr, $cleanText);
+
+            return;
+        }
+
+        $ensurePPr = function () use ($dom, &$pPr): DOMElement {
+            if (! $pPr instanceof DOMElement) {
+                $pPr = $dom->createElementNS(self::NS_A, 'a:pPr');
+            }
+
+            return $pPr;
+        };
+
+        $setBullet = function (DOMElement $targetPPr, string $char, int $marL, int $indent) use ($dom, $xpath): void {
+            $targetPPr->setAttribute('marL', (string) $marL);
+            $targetPPr->setAttribute('indent', (string) $indent);
+            foreach ($xpath->query('./a:buFont|./a:buChar', $targetPPr) as $old) {
+                $targetPPr->removeChild($old);
+            }
+            $buFont = $dom->createElementNS(self::NS_A, 'a:buFont');
+            $buFont->setAttribute('typeface', 'Arial');
+            $buChar = $dom->createElementNS(self::NS_A, 'a:buChar');
+            $buChar->setAttribute('char', $char);
+            $targetPPr->appendChild($buFont);
+            $targetPPr->appendChild($buChar);
+        };
+
+        if (preg_match('/^\s*○\s+(.+)$/u', $text, $m)) {
+            $targetPPr = $ensurePPr();
+            $setBullet($targetPPr, '○', 548640, -200000);
+            $this->finalizePPrOrder($xpath, $targetPPr);
+            $p->appendChild($targetPPr);
+            $this->appendRunToParagraph($dom, $p, $rPr, $m[1]);
+
+            return;
+        }
+
+        if (preg_match('/^\s*•\s+(.+)$/u', $text, $m)) {
+            $targetPPr = $ensurePPr();
+            $isSubIndented = $inTable && str_starts_with($text, '  •');
+            $marL = $isSubIndented ? 457200 : ($inTable ? 342900 : 457200);
+            $indent = $isSubIndented ? -228600 : ($inTable ? -171450 : -228600);
+            $setBullet($targetPPr, '•', $marL, $indent);
+            $this->finalizePPrOrder($xpath, $targetPPr);
+            $p->appendChild($targetPPr);
+            $this->appendRunToParagraph($dom, $p, $rPr, $m[1]);
+
+            return;
+        }
+
+        if (preg_match('/^\s*-\s+(.+)$/u', $text, $m)) {
+            $targetPPr = $ensurePPr();
+            $marL = $inTable ? 342900 : 457200;
+            $indent = $inTable ? -171450 : -228600;
+            $setBullet($targetPPr, '-', $marL, $indent);
+            if ($inTable && mb_strlen($m[1]) > 55 && ! $targetPPr->hasAttribute('algn')) {
+                $targetPPr->setAttribute('algn', 'just');
+            }
+            $this->finalizePPrOrder($xpath, $targetPPr);
+            $p->appendChild($targetPPr);
+            $this->appendRunToParagraph($dom, $p, $rPr, $m[1]);
+
+            return;
+        }
+
+        if (preg_match('/^(\d+\.)\s+(.+)$/u', $text, $m)) {
+            $targetPPr = $ensurePPr();
+            $targetPPr->setAttribute('marL', '381000');
+            $targetPPr->setAttribute('indent', '-266700');
+            foreach ($xpath->query('./a:tabLst', $targetPPr) as $old) {
+                $targetPPr->removeChild($old);
+            }
+            $tabLst = $dom->createElementNS(self::NS_A, 'a:tabLst');
+            $tab = $dom->createElementNS(self::NS_A, 'a:tab');
+            $tab->setAttribute('pos', '381000');
+            $tab->setAttribute('algn', 'l');
+            $tabLst->appendChild($tab);
+            $targetPPr->appendChild($tabLst);
+            $this->finalizePPrOrder($xpath, $targetPPr);
+            $p->appendChild($targetPPr);
+            $this->appendSingleRun($dom, $p, $rPr, $m[1]."\t");
+            $this->appendRunToParagraph($dom, $p, $rPr, $m[2]);
+
+            return;
+        }
+
+        if ($inTable && str_starts_with(trim($text), 'Lab darah:')) {
+            $targetPPr = $ensurePPr();
+            $targetPPr->setAttribute('algn', 'just');
+        }
+
+        if ($pPr instanceof DOMElement) {
+            $this->finalizePPrOrder($xpath, $pPr);
+            $p->appendChild($pPr);
+        }
+
+        $this->appendRunToParagraph($dom, $p, $rPr, $text);
+    }
+
+    /**
+     * Reorder child elements of <a:pPr> to comply with ECMA-376 DrawingML CT_TextParagraphProperties sequence.
+     */
+    protected function finalizePPrOrder(DOMXPath $xpath, DOMElement $pPr): void
+    {
+        $order = [
+            'lnSpc', 'spcBef', 'spcAft',
+            'buClrTx', 'buClr', 'buSzTx', 'buSzPct', 'buSzPts',
+            'buFontTx', 'buFont', 'buNone', 'buAutoNum', 'buChar', 'buBlip',
+            'tabLst', 'defRPr', 'extLst',
+        ];
+
+        $children = [];
+        while ($pPr->firstChild) {
+            $child = $pPr->firstChild;
+            $pPr->removeChild($child);
+            if ($child instanceof DOMElement) {
+                $children[] = $child;
+            }
+        }
+
+        usort($children, static function (DOMElement $a, DOMElement $b) use ($order): int {
+            $posA = array_search($a->localName, $order, true);
+            $posB = array_search($b->localName, $order, true);
+            $idxA = $posA === false ? 999 : $posA;
+            $idxB = $posB === false ? 999 : $posB;
+
+            return $idxA <=> $idxB;
+        });
+
+        foreach ($children as $child) {
+            $pPr->appendChild($child);
+        }
+    }
+
+    /**
+     * Clone paragraph properties for expanded multi-line placeholders so section spacing only pads boundaries.
+     */
+    protected function cloneParagraphPropertiesForLine(
+        DOMXPath $xpath,
+        ?\DOMNode $pPr,
+        int $lineIndex,
+        int $totalLines
+    ): ?\DOMNode {
+        if (! $pPr) {
+            return null;
+        }
+
+        $cloned = $pPr->cloneNode(true);
+        if (! $cloned instanceof DOMElement || $totalLines <= 1) {
+            return $cloned;
+        }
+
+        if ($lineIndex > 0) {
+            foreach ($xpath->query('./a:spcBef', $cloned) as $spcBef) {
+                $cloned->removeChild($spcBef);
+            }
+        }
+
+        if ($lineIndex < $totalLines - 1) {
+            $spcPts = $xpath->query('./a:spcAft/a:spcPts', $cloned)->item(0);
+            if ($spcPts instanceof DOMElement && (int) $spcPts->getAttribute('val') > 100) {
+                $spcPts->setAttribute('val', '100');
+            }
+        }
+
+        return $cloned;
     }
 
     protected function rebuildParagraphContent(
@@ -893,6 +2037,31 @@ class PptGeneratorService
     }
 
     protected function appendRunToParagraph(
+        DOMDocument $dom,
+        DOMElement $p,
+        ?\DOMNode $rPr,
+        string $text
+    ): void {
+        $isAlreadyBold = $rPr instanceof DOMElement && $rPr->getAttribute('b') === '1';
+        $pattern = '/^(Keluhan Utama\s*:|Riwayat Alergi\s*:|Riwayat Sosial\s*:|•\s+Keadaan Umum\b|•\s+GCS\b|A\/I\/C\/D\b|KU\s*:|RPS\s*:|RPD\s*:|Riwayat MRS\s*:|RPK\s*:|RPO\s*:|R\.\s*Alergi\s*:|R\.\s*Sosial\s*:|Keadaan Umum\s*:|GCS\s*:|TTV$|(?:Kepala \/ Leher|Thorax|Abdomen|Ekstremitas)(?=\s*→|\s*$)|Lab darah(?:\s*\(lanjutan\))?:|Darah Lengkap\s*:|Kimia Darah\s*:|Lab Urine\s*:|EKG\s*:|CXR:)(.*)$/u';
+
+        if (! $isAlreadyBold && preg_match($pattern, $text, $m)) {
+            $boldRPr = $rPr ? $rPr->cloneNode(true) : $dom->createElementNS(self::NS_A, 'a:rPr');
+            if ($boldRPr instanceof DOMElement) {
+                $boldRPr->setAttribute('b', '1');
+            }
+            $this->appendSingleRun($dom, $p, $boldRPr, $m[1]);
+            if ($m[2] !== '') {
+                $this->appendSingleRun($dom, $p, $rPr, $m[2]);
+            }
+
+            return;
+        }
+
+        $this->appendSingleRun($dom, $p, $rPr, $text);
+    }
+
+    protected function appendSingleRun(
         DOMDocument $dom,
         DOMElement $p,
         ?\DOMNode $rPr,
@@ -1659,10 +2828,12 @@ class PptGeneratorService
         $colPercents = array_map(static fn ($cw) => round(($cw / $totalColW) * 100, 2), $colWidths);
 
         $rows = [];
+        $rowHeights = [];
         foreach ($xpath->query('./a:tr', $tbl) as $tr) {
             if (! $tr instanceof DOMElement) {
                 continue;
             }
+            $rowHeights[] = max(1, (int) $tr->getAttribute('h'));
             $rowCells = [];
             foreach ($xpath->query('./a:tc', $tr) as $tc) {
                 if (! $tc instanceof DOMElement) {
@@ -1672,6 +2843,13 @@ class PptGeneratorService
                     continue;
                 }
 
+                $tcPr = $xpath->query('./a:tcPr', $tc)->item(0);
+                $anchor = $tcPr instanceof DOMElement ? ($tcPr->getAttribute('anchor') ?: 't') : 't';
+                $valign = $anchor === 'ctr' ? 'middle' : 'top';
+
+                $lnClrNode = $xpath->query('./a:tcPr/a:lnL/a:solidFill/a:srgbClr', $tc)->item(0);
+                $borderColor = $lnClrNode instanceof DOMElement ? ('#'.$lnClrNode->getAttribute('val')) : '#000000';
+
                 $fillNode = $xpath->query('./a:tcPr/a:solidFill/a:srgbClr', $tc)->item(0);
                 $cellBg = $fillNode instanceof DOMElement ? ('#'.$fillNode->getAttribute('val')) : '#FFFFFF';
 
@@ -1679,11 +2857,16 @@ class PptGeneratorService
                     'colspan' => max(1, (int) ($tc->getAttribute('gridSpan') ?: 1)),
                     'rowspan' => max(1, (int) ($tc->getAttribute('rowSpan') ?: 1)),
                     'bg' => $cellBg,
+                    'valign' => $valign,
+                    'border_color' => $borderColor,
                     'lines' => $this->extractPreviewParagraphs($xpath, $tc),
                 ];
             }
             $rows[] = $rowCells;
         }
+
+        $totalRowH = array_sum($rowHeights) ?: 1;
+        $rowPercents = array_map(static fn ($rh) => round(($rh / $totalRowH) * 100, 2), $rowHeights);
 
         return [
             'type' => 'table',
@@ -1692,6 +2875,7 @@ class PptGeneratorService
             'width' => round(($w / $canvasW) * 100, 2),
             'height' => round(($h / $canvasH) * 100, 2),
             'cols' => $colPercents,
+            'row_heights' => $rowPercents,
             'rows' => $rows,
         ];
     }
@@ -1741,6 +2925,72 @@ class PptGeneratorService
             $clrNode = $xpath->query('./a:r/a:rPr/a:solidFill/a:srgbClr', $p)->item(0);
 
             $szRaw = $rPr instanceof DOMElement ? (int) $rPr->getAttribute('sz') : 1400;
+            $spcBefNode = $pPr instanceof DOMElement ? $xpath->query('./a:spcBef/a:spcPts', $pPr)->item(0) : null;
+            $spcAftNode = $pPr instanceof DOMElement ? $xpath->query('./a:spcAft/a:spcPts', $pPr)->item(0) : null;
+            $spcBefPt = $spcBefNode instanceof DOMElement ? round(((int) $spcBefNode->getAttribute('val')) / 100, 1) : 0.0;
+            $spcAftPt = $spcAftNode instanceof DOMElement ? round(((int) $spcAftNode->getAttribute('val')) / 100, 1) : 0.0;
+
+            $marLEmu = $pPr instanceof DOMElement && $pPr->hasAttribute('marL') ? (int) $pPr->getAttribute('marL') : 0;
+            $indentEmu = $pPr instanceof DOMElement && $pPr->hasAttribute('indent') ? (int) $pPr->getAttribute('indent') : 0;
+            $buCharNode = $pPr instanceof DOMElement ? $xpath->query('./a:buChar', $pPr)->item(0) : null;
+            $buChar = $buCharNode instanceof DOMElement ? $buCharNode->getAttribute('char') : '';
+
+            $runs = [];
+            foreach ($xpath->query('./a:r', $p) as $r) {
+                if (! $r instanceof DOMElement) {
+                    continue;
+                }
+                $runRPr = $xpath->query('./a:rPr', $r)->item(0);
+                $runClr = $xpath->query('./a:rPr/a:solidFill/a:srgbClr', $r)->item(0);
+                $runText = '';
+                foreach ($xpath->query('./a:t', $r) as $t) {
+                    $runText .= $t->nodeValue;
+                }
+                $runs[] = [
+                    'text' => $runText,
+                    'bold' => $runRPr instanceof DOMElement && $runRPr->getAttribute('b') === '1',
+                    'italic' => $runRPr instanceof DOMElement && $runRPr->getAttribute('i') === '1',
+                    'color' => $runClr instanceof DOMElement ? ('#'.$runClr->getAttribute('val')) : '#000000',
+                ];
+            }
+
+            $listMarker = '';
+            $indentLeftPt = 0.0;
+            $markerWidthPt = 0.0;
+            $displayRuns = $runs;
+
+            if ($buChar !== '') {
+                $listMarker = $buChar;
+                $indentLeftPt = max(0.0, round(($marLEmu + $indentEmu) / 12700, 1));
+                $markerWidthPt = $indentEmu < 0 ? round(abs($indentEmu) / 12700, 1) : 14.0;
+            } elseif ($marLEmu > 0 && preg_match('/^(\d+\.)\t(.*)$/us', $text, $m)) {
+                $listMarker = $m[1];
+                $indentLeftPt = max(0.0, round(($marLEmu + $indentEmu) / 12700, 1));
+                $markerWidthPt = $indentEmu < 0 ? round(abs($indentEmu) / 12700, 1) : 20.0;
+                $displayRuns = $this->stripPrefixFromRuns($runs, '/^\d+\.\t/u');
+            } elseif ($marLEmu === 0) {
+                if (preg_match('/^(\s*)○\s+(.+)$/u', $text, $m)) {
+                    $listMarker = '○';
+                    $indentLeftPt = 20.0;
+                    $markerWidthPt = 14.0;
+                    $displayRuns = $this->stripPrefixFromRuns($runs, '/^\s*○\s+/u');
+                } elseif (preg_match('/^(\s*)•\s+(.+)$/u', $text, $m)) {
+                    $listMarker = '•';
+                    $indentLeftPt = strlen($m[1]) >= 2 ? 12.0 : 0.0;
+                    $markerWidthPt = 14.0;
+                    $displayRuns = $this->stripPrefixFromRuns($runs, '/^\s*•\s+/u');
+                } elseif (preg_match('/^(\s*)-\s+(.+)$/u', $text, $m)) {
+                    $listMarker = '-';
+                    $indentLeftPt = 12.0;
+                    $markerWidthPt = 14.0;
+                    $displayRuns = $this->stripPrefixFromRuns($runs, '/^\s*-\s+/u');
+                } elseif (preg_match('/^(\d+\.)\s+(.+)$/u', $text, $m)) {
+                    $listMarker = $m[1];
+                    $indentLeftPt = 4.0;
+                    $markerWidthPt = 20.0;
+                    $displayRuns = $this->stripPrefixFromRuns($runs, '/^\d+\.\s+/u');
+                }
+            }
 
             $list[] = [
                 'text' => $text,
@@ -1749,10 +2999,43 @@ class PptGeneratorService
                 'align' => $pPr instanceof DOMElement ? ($pPr->getAttribute('algn') ?: 'l') : 'l',
                 'size_pt' => $szRaw > 0 ? round($szRaw / 100, 1) : 14,
                 'color' => $clrNode instanceof DOMElement ? ('#'.$clrNode->getAttribute('val')) : '#000000',
+                'space_before_pt' => $spcBefPt,
+                'space_after_pt' => $spcAftPt,
+                'list_marker' => $listMarker,
+                'indent_left_pt' => $indentLeftPt,
+                'marker_width_pt' => $markerWidthPt,
+                'runs' => $runs,
+                'display_runs' => $displayRuns,
             ];
         }
 
         return $list;
+    }
+
+    /**
+     * Remove a leading list marker regex from the beginning of preview runs while preserving formatting.
+     *
+     * @param  array<int, array<string, mixed>>  $runs
+     * @return array<int, array<string, mixed>>
+     */
+    protected function stripPrefixFromRuns(array $runs, string $pattern): array
+    {
+        if ($runs === []) {
+            return [];
+        }
+
+        $firstText = (string) ($runs[0]['text'] ?? '');
+        $stripped = preg_replace($pattern, '', $firstText, 1);
+        if ($stripped === null) {
+            return $runs;
+        }
+
+        $runs[0]['text'] = $stripped;
+        if ($runs[0]['text'] === '' && count($runs) > 1) {
+            array_shift($runs);
+        }
+
+        return $runs;
     }
 
     public function buildSamplePlaceholders(): array
@@ -1767,6 +3050,7 @@ class PptGeneratorService
             'doctor_name' => 'dr. Andi Pratama, Sp.PD',
             'exam_date' => '23 November 2026',
             'exam_date_short' => '23/11/2026',
+            'exam_date_day_short' => 'Senin, 23/11/2026',
             'patient_name' => 'Ny. Contoh Fiktif',
             'mrn' => 'RM-XXXXXX',
             'gender' => 'Perempuan',
@@ -1791,15 +3075,15 @@ class PptGeneratorService
             'temp' => '37.0',
             'vital_signs' => 'TD: 105/79 mmHg | Nadi: 119 x/mnt | Suhu: 37.0 °C | RR: 22 x/mnt | SpO2: 98 %',
             'physical_exam' => 'Keadaan umum lemah, GCS 456, terdapat lesi kulit tinea pada paha.',
-            'exam_head_neck' => "• A/I/C/D : -/-/-/+\n• Pembesaran kelenjar tiroid D/S: -/-\n• Deviasi trakea : -",
-            'exam_thorax' => "• Cor: S1/S2 tunggal, murmur (-), gallop (-)\n• Pulmo: Vesikuler +/+, Rhonchi -/-, Wheezing -/-",
-            'exam_abdomen' => "• I: Distended (-), simetris (+)\n• A: Bising usus (+) normal\n• P/P: Redup (-), hepatosplenomegali (-), nyeri tekan epigastrium (-)",
-            'exam_extremities' => "• Turgor kulit normal\n• Ekstremitas atas & bawah: Akral hangat kering merah, CRT <2 detik, edema (-/-)",
+            'exam_head_neck' => "•   A/I/C/D : -/-/-/+\n•   Pembesaran kelenjar tiroid D/S: -/-\n•   Deviasi trakea : -",
+            'exam_thorax' => "•   Cor\n    ○   I : Abnormalitas dinding dada (-), ictus cordis tidak nampak\n    ○   P : Ictus cordis tidak teraba\n    ○   P : Pembesaran batas jantung (-)\n    ○   A : S1/S2 tunggal, murmur (-), gallop (-)\n•   Pulmo\n    ○   I : Gerak dinding dada simetris, retraksi intercostal (-)\n    ○   P : Fremitus raba sama D/S, gerak nafas dada sama\n    ○   P : Sonor (+/+)\n    ○   A : Vesikuler (+/+), Rhonchi (-/-), Wheezing (-/-)",
+            'exam_abdomen' => "•   I : Distended (-), simetris (+), scar (-)\n•   A : Bising usus (+) normal\n•   P : Undulasi (-), shifting dullness (-)\n•   P : Redup (-), massa (-), hepatomegaly (-), splenomegaly (-), nyeri tekan epigastrium (-)",
+            'exam_extremities' => "•   Turgor kulit normal\n•   Ekstremitas atas: Akral hangat kering merah, CRT <2 detik, edema (-/-)\n•   Ekstremitas bawah: Akral hangat kering merah, CRT <2 detik, edema (-/-)",
             'supporting_exam' => 'Hiperglikemia berat (>600 mg/dL), hiponatremia (120 mmol/L), hipokalemia (2.7 mmol/L).',
             'lab_blood_table' => "HEMATOLOGI & KIMIA DARAH (Contoh)\n• Hemoglobin: 12.7 g/dL\n• Hematokrit: 34.3 % (L)\n• Leukosit: 9.58 10^3/uL\n• Trombosit: 478 10^3/uL (H)\n• MCV: 74.7 fL (L)\n• Glukosa Darah Cito: >600 mg/dL (HH)\n• Natrium Darah: 120 mmol/L (L)\n• Kalium Darah: 2.7 mmol/L (LL)",
-            'lab_blood_summary' => "• Hematokrit 34.3 (L)\n• Jumlah trombosit 478 (H)\n• MCV 74.7 (L)",
-            'lab_chemistry_summary' => "• GDA >600 (HH)\n• Kalium Darah 2.7 (L)\n• Natrium Darah 120 (L)",
-            'lab_blood_impression' => 'Mikrositosis tanpa anemia, hiperglikemia berat (>600 mg/dL), hiponatremia, dan hipokalemia.',
+            'lab_blood_summary' => "- Hematokrit 34.3 (L)\n- Eosinofil 1.4 (L)\n- Jumlah trombosit 478 (H)\n- MCV 74.7 (L)\n- RDW-SD 32.5 (L)",
+            'lab_chemistry_summary' => "- GDA >600 (H)\n- Kalium Darah 2.7 (L)\n- Natrium Darah 120 (L)",
+            'lab_blood_impression' => 'Mikrositosis tanpa anemia, disertai trombositosis dan penurunan hematokrit ringan. Jumlah leukosit dan hitung jenis leukosit secara umum dalam batas normal. Hiperglikemia berat (>600 mg/dL), hiponatremia (Na 120 mmol/L), dan hipokalemia (K 2,7 mmol/L).',
             'lab_urine_table' => "URINALISA LENGKAP (Contoh)\n• Warna: Kuning Keruh\n• Leukosit: 3+ | Nitrit: Negatif\n• Protein: 1+ | Glukosa: 4+\n• Eritrosit: 2+ | Albumin: 150 (H)\n• Sedimen Leukosit: 8576.2 /uL (H)\n• Bakteri: 51674.6 /uL (H)\n• Jamur: 142.1 /uL (H)",
             'lab_urine_summary' => "• Albumin 150 (H)\n• Leukosit 8576.2 (H)\n• Bakteri 51674.6 (H)\n• Jamur 142.1 (H)",
             'lab_urine_impression' => 'Leukosituria dan bakteriuria mengarah pada dugaan ISK disertai glukosuria (4+) dan proteinuria (1+).',
@@ -1807,12 +3091,12 @@ class PptGeneratorService
             'ekg_findings' => "• Heart Rate: 99 kali/menit\n• Rhythm: Irama sinus\n• Axis: -16° (deviasi aksis kiri ringan)\n• Interval PR: 180 ms (normal)\n• Durasi QRS: 94 ms (normal)\n• Interval QT/QTc: 386/454 ms\n• ST-T: Tidak tampak elevasi segmen ST yang jelas.",
             'cxr_image_note' => 'Slot Gambar CXR IGD',
             'cxr_findings' => "• Airway: Trachea kesan di tengah\n• Bone: Tulang tampak baik\n• Cor: Ukuran dan bentuk normal\n• Diaphragm: Hemidiafragma kanan kiri baik\n• Pulmo: Tak tampak infiltrat\n• Kesan: Normal tak tampak kelainan",
-            'problem_id_subjective_1' => "KU: Lemas seluruh badan\nRPS:\n• Lemas 3 hari semakin parah\n• Gemetar, sesak, mual muntah\n• Kencing keruh & sering BAK malam hari",
-            'problem_id_objective_1' => "KU: Lemah | GCS: 456\nTTV: TD 105/79, Nadi 119x/m, RR 22x/m, SpO2 98%, Suhu 37°C\nLab darah: Hiperglikemia berat (>600), Na 120, K 2.7",
-            'temporary_problem_list' => "1. Hiperglikemia berat (GDA >600 mg/dL)\n2. Hipokalemia (K 2,7 mmol/L)\n3. Hiponatremia (Na 120 mmol/L)\n4. Mual dan muntah\n5. Poliuria dan nokturia",
-            'permanent_problem_list' => "DM Hiperglikemi\nISK\nHiponatremi\nHipokalemia\nTinea",
-            'problem_id_subjective_2' => "RPD: DM tidak kontrol\nRPK: Ibu penyakit jantung\nRPO: Pasien lupa\nR. Alergi: Disangkal\nR. Sosial: Tinggal dengan suami & anak",
-            'problem_id_objective_2' => "Lab Urine: Leukosituria & bakteriuria mengarah pada dugaan ISK, glukosuria (4+), proteinuria (1+).\nCXR: Normal",
+            'problem_id_subjective_1' => "KU : Lemas seluruh badan\nRPS :\n- Lemas seluruh badan selama 3 hari yang semakin parah terus terusan\n- Pasien mengeluhkan gemetar dan lemas hingga tidak bisa berjalan, pusing, sesak, nyeri dada, dan batuk.\n- Mual muntah selama 2 hari\n- Gatal di kulit di bagian punggung dan paha atas\n- Kencing pasien berwarna keruh dan sering BAK.",
+            'problem_id_objective_1' => "Keadaan Umum : Lemas\nGCS : 456\nTTV\n  •  TD : 105/79 mmHg\n  •  Nadi : 119x/menit\n  •  RR : 22x/menit\n  •  SpO2 : 98% FA\n  •  Suhu : 37°C dengan thermogun\n\nKepala / Leher → Dyspneu +\nEkstremitas → Ditemukan gambaran seperti tinea pada bagian paha\n\nLab darah: Mikrositosis tanpa anemia, disertai trombositosis dan penurunan hematokrit ringan. Jumlah leukosit dan hitung jenis leukosit secara umum dalam batas normal.",
+            'temporary_problem_list' => "1. Hiperglikemia berat (GDA >600 mg/dL)\n2. Hipokalemia (K 2,7 mmol/L)\n3. Hiponatremia (Na 120 mmol/L)\n4. Mual dan muntah\n5. Penurunan BB drastis (87 kg ke 53 kg)\n6. Polidipsia, poliuria, nokturia\n7. Sesak napas (dyspnea) & gatal-gatal",
+            'permanent_problem_list' => "DM hiperglikemi\n- Penurunan BB, sering haus, BAK malam 3-4x, DM tidak terkontrol, GDS >600\nISK\n- Kencing keruh, bakteri urine (51674)\nHiponatremia\n- Mual muntah cairan, Na 120\nHipokalemia\n- Mual muntah cairan, K 2,7\nTinea corporis\n- Gatal-gatal, gambaran tinea di paha",
+            'problem_id_subjective_2' => "- Penurunan BB dari 87 dari 6 bulan lalu hingga 53\n- Rasa haus meningkat\n- Kencing terus-terusan yang keruh tetapi tidak nyeri, kencing sampe kebangun malam 3-4 kali, siang hari juga sering BAK\nRPD : DM tidak terkontrol\nRPK : tidak didapatkan\nRPO : Pasien lupa\nR. Alergi : Disangkal\nR. Sosial : pasien sedang tidak bekerja, pasien tinggal dengan 2 anak dan suami.",
+            'problem_id_objective_2' => "Lab Urine: Leukosituria dan bakteriuria mengarah pada dugaan ISK disertai glukosuria (4+) dan proteinuria (1+).\n\nEKG:\n- HR: 99 kali/menit, irama sinus, axis -16°, PR 180 ms, QRS 94 ms, QTc 454 ms.\n\nCXR:\n- Airway, Cor, dan Pulmo dalam batas normal.",
             'temporary_problem_list_2' => '',
             'permanent_problem_list_2' => '',
             'diagnosis' => 'DM Hiperglikemi',

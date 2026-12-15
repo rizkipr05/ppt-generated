@@ -63,6 +63,17 @@
                     <a href="{{ route('files.ppt-exports.download', $latestExport) }}" class="btn-primary text-xs">
                         <i data-lucide="download" class="w-4 h-4"></i> Unduh File .pptx
                     </a>
+                    <form method="POST" action="{{ route('files.ppt-exports.destroy', $latestExport) }}"
+                          data-confirm-title="Hapus File PPT?"
+                          data-confirm-message="File presentasi {{ $latestExport->file_name }} akan dihapus permanen."
+                          data-confirm-button="Ya, Hapus"
+                          data-confirm-variant="danger">
+                        @csrf
+                        @method('DELETE')
+                        <button type="submit" class="btn-danger-soft text-xs bg-white">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i> Hapus PPT
+                        </button>
+                    </form>
                 </div>
             </div>
         @endif
@@ -150,17 +161,34 @@
                             </div>
                         </div>
 
-                        {{-- Pilihan Template PPT + Tombol 1-Klik Setujui & Buat PPTX --}}
+                        {{-- Pilihan Template PPT + Nama File + Tombol 1-Klik Setujui & Buat PPTX --}}
                         <div class="p-3.5 rounded-[10px] bg-blue-50/40 border border-blue-200/70 space-y-3">
-                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                <label class="text-xs font-bold text-[#1E293B]">Format Slide PowerPoint:</label>
-                                <select name="ppt_template_id" class="saas-input text-xs sm:max-w-xs bg-white py-1.5">
-                                    @foreach($templates as $tpl)
-                                        <option value="{{ $tpl->id }}" @selected((int) $chosenReviewTplId === (int) $tpl->id)>
-                                            {{ $tpl->name }} ({{ $tpl->slide_count }} slide)
-                                        </option>
-                                    @endforeach
-                                </select>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                                <div>
+                                    <label for="review_ppt_template_id" class="block text-xs font-bold text-[#1E293B] mb-1">Format Slide PowerPoint</label>
+                                    <select id="review_ppt_template_id" name="ppt_template_id" class="saas-input text-xs bg-white py-1.5">
+                                        @foreach($templates as $tpl)
+                                            <option value="{{ $tpl->id }}" @selected((int) $chosenReviewTplId === (int) $tpl->id)>
+                                                {{ $tpl->name }} ({{ $tpl->slide_count }} slide)
+                                            </option>
+                                        @endforeach
+                                    </select>
+                                </div>
+
+                                <div>
+                                    <label for="review_ppt_file_name" class="block text-xs font-bold text-[#1E293B] mb-1">Nama File PowerPoint (Opsional)</label>
+                                    <div class="flex items-stretch">
+                                        <input type="text"
+                                               id="review_ppt_file_name"
+                                               name="ppt_file_name"
+                                               value="{{ old('ppt_file_name', $soapRecord->preferred_ppt_filename) }}"
+                                               maxlength="150"
+                                               class="saas-input text-xs bg-white py-1.5 rounded-r-none border-r-0"
+                                               placeholder="MorningReport-{{ $soapRecord->soap_code }}">
+                                        <span class="inline-flex items-center px-2.5 rounded-r-[10px] border border-[#E2E8F0] bg-slate-100 text-[11px] font-mono font-semibold text-slate-600 select-none">.pptx</span>
+                                    </div>
+                                    <p class="text-[11px] text-slate-500 mt-1">Kosongkan bila ingin memakai nama file otomatis.</p>
+                                </div>
                             </div>
 
                             <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-100">
@@ -182,24 +210,44 @@
                                         data-loading-steps="Menyetujui narasi|Mengisi slide PowerPoint|Menyiapkan file .pptx"
                                         class="btn-primary text-xs sm:text-sm">
                                     <i data-lucide="presentation" class="w-4 h-4"></i>
-                                    {{ $isApprovedOrDone ? 'Simpan & Buat Ulang PPTX' : 'Setujui & Buat PPTX' }}
+                                    @if($latestExport !== null)
+                                        Simpan &amp; Buat Ulang PPTX
+                                    @elseif($soapRecord->status === 'approved')
+                                        Simpan &amp; Buat PPTX
+                                    @else
+                                        Setujui &amp; Buat PPTX
+                                    @endif
                                 </button>
                             </div>
                         </div>
                     </form>
 
-                    @if($isApprovedOrDone && $soapRecord->pptExports->count() > 1)
+                    @if($isApprovedOrDone && $soapRecord->pptExports->isNotEmpty())
                         <details class="mt-3 pt-3 border-t border-[#E2E8F0] text-xs">
                             <summary class="font-semibold text-slate-600 cursor-pointer hover:text-[#2563EB]">
-                                Riwayat File PPTX Lainnya ({{ $soapRecord->pptExports->count() }} file)
+                                Riwayat File PPTX ({{ $soapRecord->pptExports->count() }} file)
                             </summary>
                             <div class="mt-2 space-y-1.5">
                                 @foreach($soapRecord->pptExports as $export)
-                                    <div class="p-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
-                                        <span class="truncate font-medium">{{ $export->file_name }} ({{ $export->slide_count }} slide)</span>
-                                        <div class="flex gap-1.5 shrink-0">
+                                    <div class="p-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
+                                        <div class="min-w-0">
+                                            <p class="truncate font-medium text-[#1E293B]">{{ $export->file_name }} ({{ $export->slide_count }} slide)</p>
+                                            <p class="text-[11px] text-slate-500">{{ $export->template?->name ?? 'Template Standar' }} • {{ number_format($export->file_size / 1024, 1) }} KB • {{ $export->created_at?->format('d/m/Y H:i') }}</p>
+                                        </div>
+                                        <div class="flex items-center gap-1.5 shrink-0">
                                             <a href="{{ route('files.ppt-exports.preview', $export) }}" class="btn-secondary py-1 px-2 text-[11px]">Preview</a>
                                             <a href="{{ route('files.ppt-exports.download', $export) }}" class="btn-primary py-1 px-2 text-[11px]">Unduh</a>
+                                            <form method="POST" action="{{ route('files.ppt-exports.destroy', $export) }}"
+                                                  data-confirm-title="Hapus File PPT?"
+                                                  data-confirm-message="File presentasi {{ $export->file_name }} akan dihapus permanen."
+                                                  data-confirm-button="Ya, Hapus"
+                                                  data-confirm-variant="danger">
+                                                @csrf
+                                                @method('DELETE')
+                                                <button type="submit" class="btn-danger-soft py-1 px-2 text-[11px]">
+                                                    <i data-lucide="trash-2" class="w-3 h-3"></i> Hapus
+                                                </button>
+                                            </form>
                                         </div>
                                     </div>
                                 @endforeach

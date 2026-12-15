@@ -65,6 +65,17 @@
                                             <a href="{{ route('files.ppt-exports.download', $soap->latestPptExport) }}" class="btn-primary py-1.5 px-2.5 text-xs">
                                                 <i data-lucide="download" class="w-3.5 h-3.5"></i> PPTX
                                             </a>
+                                            <form method="POST" action="{{ route('files.ppt-exports.destroy', $soap->latestPptExport) }}"
+                                                  data-confirm-title="Hapus File PPT?"
+                                                  data-confirm-message="File presentasi {{ $soap->latestPptExport->file_name }} akan dihapus permanen."
+                                                  data-confirm-button="Ya, Hapus"
+                                                  data-confirm-variant="danger">
+                                                @csrf
+                                                @method('DELETE')
+                                                <button type="submit" class="btn-danger-soft py-1.5 px-2.5 text-xs">
+                                                    <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Hapus PPT
+                                                </button>
+                                            </form>
                                         @endif
                                         <form method="POST" action="{{ route('admin.soap-records.destroy', $soap) }}"
                                               data-confirm-title="Hapus Catatan SOAP?"

@@ -7,6 +7,7 @@ use ZipArchive;
 class DefaultPptTemplateBuilder
 {
     public const VARIANT_STANDARD_12 = 'standard12';
+
     public const VARIANT_COMPLETE_15 = 'complete15';
 
     public const PLACEHOLDERS = [
@@ -16,6 +17,7 @@ class DefaultPptTemplateBuilder
         'doctor_name',
         'exam_date',
         'exam_date_short',
+        'exam_date_day_short',
         'patient_name',
         'mrn',
         'gender',
@@ -150,7 +152,7 @@ class DefaultPptTemplateBuilder
             mkdir($dir, 0755, true);
         }
 
-        $zip = new ZipArchive();
+        $zip = new ZipArchive;
         if ($zip->open($outputPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
             throw new \RuntimeException("Gagal membuat file template PPTX di {$outputPath}");
         }
@@ -160,7 +162,7 @@ class DefaultPptTemplateBuilder
         $zip->addFromString('[Content_Types].xml', $this->contentTypesXml($slideCount));
         $zip->addFromString('_rels/.rels', $this->rootRelsXml());
         $zip->addFromString('docProps/app.xml', $this->appPropsXml($slideCount));
-        $zip->addFromString('docProps/core.xml', $this->corePropsXml($title . ' - ' . $hospital));
+        $zip->addFromString('docProps/core.xml', $this->corePropsXml($title.' - '.$hospital));
 
         $zip->addFromString('ppt/presentation.xml', $this->presentationXml($slideCount));
         $zip->addFromString('ppt/_rels/presentation.xml.rels', $this->presentationRelsXml($slideCount));
@@ -191,22 +193,35 @@ class DefaultPptTemplateBuilder
 
     protected function slideIdentitasPasien(): string
     {
-        $rows = [
-            '•   Nama            : {{patient_name}}',
-            '•   Usia            : {{age}}',
-            '•   Alamat          : {{patient_address}}',
-            '•   Pekerjaan       : {{patient_occupation}}',
-            '•   RM              : {{mrn}}',
-            '•   Tanggal MRS     : {{exam_date}}',
-            '•   Ruangan         : {{department}}',
+        $labels = [
+            '•   Nama',
+            '•   Usia',
+            '•   Alamat',
+            '•   Pekerjaan',
+            '•   RM',
+            '•   Tanggal MRS',
+            '•   Ruangan',
+        ];
+        $values = [
+            ': {{patient_name}}',
+            ': {{age}}',
+            ': {{patient_address}}',
+            ': {{patient_occupation}}',
+            ': {{mrn}}',
+            ': {{exam_date}}',
+            ': {{department}}',
         ];
 
-        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 620000, 10800000, 720000, [
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 560000, 10800000, 720000, [
             ['text' => 'Identitas Pasien', 'size' => 3200, 'bold' => false],
         ]);
-        $shapes .= $this->textBoxShape(3, 'IdentityBody', 548640, 1520000, 10800000, 4400000, array_map(
-            static fn ($line) => ['text' => $line, 'size' => 2200, 'bold' => false, 'spcAft' => 800],
-            $rows
+        $shapes .= $this->textBoxShape(3, 'IdentityLabels', 548640, 1480000, 2900000, 4600000, array_map(
+            static fn ($line) => ['text' => $line, 'size' => 2200, 'bold' => false, 'spcAft' => 600],
+            $labels
+        ));
+        $shapes .= $this->textBoxShape(4, 'IdentityValues', 3450000, 1480000, 8200000, 4600000, array_map(
+            static fn ($line) => ['text' => $line, 'size' => 2200, 'bold' => false, 'spcAft' => 600],
+            $values
         ));
 
         return $this->wrapSlide($shapes);
@@ -215,13 +230,13 @@ class DefaultPptTemplateBuilder
     protected function slideSubjektifRps(): string
     {
         $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 480000, 11100000, 640000, [
-            ['text' => 'Subjektif - Riwayat Penyakit Sekarang ({{exam_date_short}})', 'size' => 2600, 'bold' => true],
+            ['text' => 'Subjektif - Riwayat Penyakit Sekarang ({{exam_date_day_short}})', 'size' => 2600, 'bold' => true],
         ]);
-        $shapes .= $this->textBoxShape(3, 'RpsBody', 548640, 1300000, 11100000, 5100000, [
-            ['text' => '{{anamnesis_type}}', 'size' => 1900, 'bold' => true, 'spcAft' => 500],
-            ['text' => 'Keluhan Utama  : {{chief_complaint}}', 'size' => 1900, 'bold' => true, 'spcAft' => 500],
-            ['text' => 'Riwayat Penyakit Sekarang :', 'size' => 1900, 'bold' => true, 'spcAft' => 400],
-            ['text' => '{{hpi}}', 'size' => 1650, 'bold' => false, 'spcAft' => 400],
+        $shapes .= $this->textBoxShape(3, 'RpsBody', 548640, 1250000, 11100000, 5200000, [
+            ['text' => '{{anamnesis_type}}', 'size' => 1900, 'bold' => true, 'spcAft' => 350],
+            ['text' => 'Keluhan Utama  : {{chief_complaint}}', 'size' => 1900, 'bold' => false, 'spcAft' => 350],
+            ['text' => 'Riwayat Penyakit Sekarang :', 'size' => 1900, 'bold' => true, 'spcAft' => 300],
+            ['text' => '{{hpi}}', 'size' => 1650, 'bold' => false, 'spcAft' => 350],
         ]);
 
         return $this->wrapSlide($shapes);
@@ -229,15 +244,15 @@ class DefaultPptTemplateBuilder
 
     protected function slideSubjektifRiwayat(): string
     {
-        $shapes = $this->textBoxShape(2, 'HistoryBody', 548640, 1150000, 11100000, 5200000, [
-            ['text' => 'Riwayat Penyakit Dahulu :', 'size' => 1900, 'bold' => true, 'spcAft' => 250],
-            ['text' => '{{pmh}}', 'size' => 1650, 'bold' => false, 'spcAft' => 550],
-            ['text' => 'Riwayat Penyakit Keluarga :', 'size' => 1900, 'bold' => true, 'spcAft' => 250],
-            ['text' => '{{family_history}}', 'size' => 1650, 'bold' => false, 'spcAft' => 550],
-            ['text' => 'Riwayat Pengobatan :', 'size' => 1900, 'bold' => true, 'spcAft' => 250],
-            ['text' => '{{medications}}', 'size' => 1650, 'bold' => false, 'spcAft' => 550],
-            ['text' => 'Riwayat Alergi : {{allergies}}', 'size' => 1800, 'bold' => true, 'spcAft' => 450],
-            ['text' => 'Riwayat Sosial : {{social_history}}', 'size' => 1800, 'bold' => true, 'spcAft' => 450],
+        $shapes = $this->textBoxShape(2, 'HistoryBody', 548640, 950000, 11100000, 5550000, [
+            ['text' => 'Riwayat Penyakit Dahulu :', 'size' => 1900, 'bold' => true, 'spcAft' => 80],
+            ['text' => '{{pmh}}', 'size' => 1900, 'bold' => false, 'spcAft' => 120],
+            ['text' => 'Riwayat Penyakit Keluarga :', 'size' => 1900, 'bold' => true, 'spcAft' => 80],
+            ['text' => '{{family_history}}', 'size' => 1900, 'bold' => false, 'spcAft' => 120],
+            ['text' => 'Riwayat Pengobatan :', 'size' => 1900, 'bold' => true, 'spcAft' => 80],
+            ['text' => '{{medications}}', 'size' => 1900, 'bold' => false, 'spcAft' => 120],
+            ['text' => 'Riwayat Alergi : {{allergies}}', 'size' => 1900, 'bold' => false, 'spcAft' => 80],
+            ['text' => 'Riwayat Sosial : {{social_history}}', 'size' => 1900, 'bold' => false, 'spcAft' => 0],
         ]);
 
         return $this->wrapSlide($shapes);
@@ -246,17 +261,27 @@ class DefaultPptTemplateBuilder
     protected function slideObjektifTtv(): string
     {
         $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 480000, 11100000, 640000, [
-            ['text' => 'Objektif - Pemeriksaan Fisik IGD ({{exam_date_short}})', 'size' => 2600, 'bold' => true],
+            ['text' => 'Objektif - Pemeriksaan Fisik IGD ({{exam_date_day_short}})', 'size' => 2600, 'bold' => true],
         ]);
-        $shapes .= $this->textBoxShape(3, 'TtvBody', 548640, 1450000, 11100000, 4600000, [
-            ['text' => '•   Keadaan Umum  : {{general_condition}}', 'size' => 2000, 'bold' => true, 'spcAft' => 400],
-            ['text' => '•   GCS           : {{gcs}}', 'size' => 2000, 'bold' => true, 'spcAft' => 900],
-            ['text' => 'TTV', 'size' => 2000, 'bold' => true, 'spcAft' => 350],
-            ['text' => '•   TD            : {{bp}} mmHg', 'size' => 1900, 'bold' => false, 'spcAft' => 300],
-            ['text' => '•   Nadi          : {{hr}} x/menit', 'size' => 1900, 'bold' => false, 'spcAft' => 300],
-            ['text' => '•   RR            : {{rr}} x/menit', 'size' => 1900, 'bold' => false, 'spcAft' => 300],
-            ['text' => '•   SpO2          : {{spo2}} %', 'size' => 1900, 'bold' => false, 'spcAft' => 300],
-            ['text' => '•   Suhu          : {{temp}} °C', 'size' => 1900, 'bold' => false, 'spcAft' => 300],
+        $shapes .= $this->textBoxShape(3, 'TtvLabels', 548640, 1450000, 2900000, 4600000, [
+            ['text' => '•   Keadaan Umum', 'size' => 2000, 'bold' => true, 'spcAft' => 350],
+            ['text' => '•   GCS', 'size' => 2000, 'bold' => true, 'spcAft' => 700],
+            ['text' => 'TTV', 'size' => 2000, 'bold' => true, 'spcBef' => 200, 'spcAft' => 300],
+            ['text' => '•   TD', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => '•   Nadi', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => '•   RR', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => '•   SpO2', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => '•   Suhu', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+        ]);
+        $shapes .= $this->textBoxShape(4, 'TtvValues', 3450000, 1450000, 8200000, 4600000, [
+            ['text' => ': {{general_condition}}', 'size' => 2000, 'bold' => false, 'spcAft' => 350],
+            ['text' => ': {{gcs}}', 'size' => 2000, 'bold' => false, 'spcAft' => 700],
+            ['text' => ' ', 'size' => 2000, 'bold' => false, 'spcBef' => 200, 'spcAft' => 300],
+            ['text' => ': {{bp}} mmHg', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => ': {{hr}} x/menit', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => ': {{rr}} x/menit', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => ': {{spo2}} %', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
+            ['text' => ': {{temp}} °C', 'size' => 1900, 'bold' => false, 'spcAft' => 280],
         ]);
 
         return $this->wrapSlide($shapes);
@@ -264,17 +289,17 @@ class DefaultPptTemplateBuilder
 
     protected function slideObjektifFisik2Kolom(): string
     {
-        $shapes = $this->textBoxShape(2, 'LeftColumn', 548640, 1250000, 5400000, 5000000, [
-            ['text' => 'Kepala / Leher', 'size' => 1800, 'bold' => true, 'spcAft' => 250],
-            ['text' => '{{exam_head_neck}}', 'size' => 1450, 'bold' => false, 'spcAft' => 600],
-            ['text' => 'Thorax', 'size' => 1800, 'bold' => true, 'spcAft' => 250],
-            ['text' => '{{exam_thorax}}', 'size' => 1450, 'bold' => false, 'spcAft' => 300],
+        $shapes = $this->textBoxShape(2, 'LeftColumn', 480000, 1050000, 5500000, 5400000, [
+            ['text' => 'Kepala / Leher', 'size' => 1650, 'bold' => true, 'spcAft' => 180],
+            ['text' => '{{exam_head_neck}}', 'size' => 1400, 'bold' => false, 'spcAft' => 450],
+            ['text' => 'Thorax', 'size' => 1650, 'bold' => true, 'spcAft' => 180],
+            ['text' => '{{exam_thorax}}', 'size' => 1400, 'bold' => false, 'spcAft' => 250],
         ]);
-        $shapes .= $this->textBoxShape(3, 'RightColumn', 6250000, 1250000, 5400000, 5000000, [
-            ['text' => 'Abdomen', 'size' => 1800, 'bold' => true, 'spcAft' => 250],
-            ['text' => '{{exam_abdomen}}', 'size' => 1450, 'bold' => false, 'spcAft' => 600],
-            ['text' => 'Ekstremitas', 'size' => 1800, 'bold' => true, 'spcAft' => 250],
-            ['text' => '{{exam_extremities}}', 'size' => 1450, 'bold' => false, 'spcAft' => 300],
+        $shapes .= $this->textBoxShape(3, 'RightColumn', 6200000, 1050000, 5500000, 5400000, [
+            ['text' => 'Abdomen', 'size' => 1650, 'bold' => true, 'spcAft' => 180],
+            ['text' => '{{exam_abdomen}}', 'size' => 1400, 'bold' => false, 'spcAft' => 450],
+            ['text' => 'Ekstremitas', 'size' => 1650, 'bold' => true, 'spcAft' => 180],
+            ['text' => '{{exam_extremities}}', 'size' => 1400, 'bold' => false, 'spcAft' => 250],
         ]);
 
         return $this->wrapSlide($shapes);
@@ -282,19 +307,19 @@ class DefaultPptTemplateBuilder
 
     protected function slideLabDarah(): string
     {
-        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 420000, 11100000, 620000, [
-            ['text' => 'Pemeriksaan Lab ({{exam_date_short}})', 'size' => 2800, 'bold' => true],
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 500000, 500000, 11100000, 680000, [
+            ['text' => 'Pemeriksaan Lab ({{exam_date_short}})', 'size' => 3000, 'bold' => true],
         ]);
-        $shapes .= $this->borderedSlotShape(3, 'ImageSlot_lab_blood_image', 548640, 1220000, 6450000, 4800000, [
+        $shapes .= $this->borderedSlotShape(3, 'ImageSlot_lab_blood_image', 548640, 1480000, 6000000, 4650000, [
             ['text' => '{{lab_blood_table}}', 'size' => 1300, 'bold' => false],
         ]);
-        $shapes .= $this->textBoxShape(4, 'LabBloodNotes', 7250000, 1220000, 4450000, 4900000, [
-            ['text' => 'Darah Lengkap:', 'size' => 1500, 'bold' => false, 'spcAft' => 200],
-            ['text' => '{{lab_blood_summary}}', 'size' => 1350, 'bold' => false, 'spcAft' => 450],
-            ['text' => 'Kimia Darah:', 'size' => 1500, 'bold' => false, 'spcAft' => 200],
-            ['text' => '{{lab_chemistry_summary}}', 'size' => 1350, 'bold' => false, 'spcAft' => 450],
-            ['text' => 'Kesan:', 'size' => 1500, 'bold' => false, 'spcAft' => 200],
-            ['text' => '{{lab_blood_impression}}', 'size' => 1350, 'bold' => false, 'spcAft' => 300],
+        $shapes .= $this->textBoxShape(4, 'LabBloodNotes', 7000000, 1180000, 4650000, 5200000, [
+            ['text' => 'Darah Lengkap:', 'size' => 1350, 'bold' => false, 'spcAft' => 60],
+            ['text' => '{{lab_blood_summary}}', 'size' => 1350, 'bold' => false, 'spcAft' => 100, 'marL' => 457200, 'indent' => -228600, 'bullet' => '-'],
+            ['text' => 'Kimia Darah', 'size' => 1350, 'bold' => false, 'spcAft' => 60],
+            ['text' => '{{lab_chemistry_summary}}', 'size' => 1350, 'bold' => false, 'spcAft' => 380, 'marL' => 457200, 'indent' => -228600, 'bullet' => '-'],
+            ['text' => 'Kesan:', 'size' => 1350, 'bold' => false, 'spcAft' => 80],
+            ['text' => '{{lab_blood_impression}}', 'size' => 1350, 'bold' => false, 'spcAft' => 120, 'align' => 'just', 'marL' => 457200, 'indent' => -228600, 'bullet' => '-'],
         ]);
 
         return $this->wrapSlide($shapes);
@@ -302,7 +327,7 @@ class DefaultPptTemplateBuilder
 
     protected function slideLabUrine(): string
     {
-        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 420000, 11100000, 620000, [
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 420000, 11100000, 680000, [
             ['text' => 'Pemeriksaan Lab ({{exam_date_short}})', 'size' => 2800, 'bold' => true],
         ]);
         $shapes .= $this->borderedSlotShape(3, 'ImageSlot_lab_urine_image', 548640, 1220000, 6450000, 4800000, [
@@ -320,7 +345,7 @@ class DefaultPptTemplateBuilder
 
     protected function slideEkgIgd(): string
     {
-        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 420000, 11100000, 620000, [
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 420000, 11100000, 680000, [
             ['text' => 'Pemeriksaan EKG IGD ({{exam_date_short}})', 'size' => 2800, 'bold' => true],
         ]);
         $shapes .= $this->borderedSlotShape(3, 'ImageSlot_ekg_image', 548640, 1220000, 6450000, 4800000, [
@@ -335,7 +360,7 @@ class DefaultPptTemplateBuilder
 
     protected function slideCxrIgd(): string
     {
-        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 420000, 11100000, 620000, [
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 548640, 420000, 11100000, 680000, [
             ['text' => 'Pemeriksaan CXR IGD ({{exam_date_short}})', 'size' => 2800, 'bold' => true],
         ]);
         $shapes .= $this->borderedSlotShape(3, 'ImageSlot_cxr_image', 900000, 1220000, 5800000, 5000000, [
@@ -354,34 +379,35 @@ class DefaultPptTemplateBuilder
         $tempTag = $part === '1' ? '{{temporary_problem_list}}' : '{{temporary_problem_list_2}}';
         $permTag = $part === '1' ? '{{permanent_problem_list}}' : '{{permanent_problem_list_2}}';
 
-        $cols = [2850000, 3150000, 2900000, 2900000];
+        $cols = [2680000, 3320000, 2750000, 3202000];
         $rowsXml = '';
+        $border = 'BFBFBF';
 
         // Row 1: Identifikasi Masalah (span 2) | Daftar Masalah (span 2)
-        $rowsXml .= $this->tableRow(500000, [
-            $this->tableCell('Identifikasi Masalah', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'gridSpan' => 2]),
-            $this->tableCell('', ['hMerge' => true]),
-            $this->tableCell('Daftar Masalah', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'gridSpan' => 2]),
-            $this->tableCell('', ['hMerge' => true]),
+        $rowsXml .= $this->tableRow(440000, [
+            $this->tableCell('Identifikasi Masalah', ['bold' => true, 'size' => 1350, 'align' => 'ctr', 'anchor' => 'ctr', 'borderColor' => $border, 'gridSpan' => 2]),
+            $this->tableCell('', ['hMerge' => true, 'borderColor' => $border]),
+            $this->tableCell('Daftar Masalah', ['bold' => true, 'size' => 1350, 'align' => 'ctr', 'anchor' => 'ctr', 'borderColor' => $border, 'gridSpan' => 2]),
+            $this->tableCell('', ['hMerge' => true, 'borderColor' => $border]),
         ]);
 
         // Row 2: Subjektif | Objektif | Temporary Problem List | Permanent Problem List
         $rowsXml .= $this->tableRow(460000, [
-            $this->tableCell('Subjektif', ['bold' => true, 'size' => 1400, 'align' => 'ctr']),
-            $this->tableCell('Objektif', ['bold' => true, 'size' => 1400, 'align' => 'ctr']),
-            $this->tableCell('Temporary Problem List', ['bold' => true, 'italic' => true, 'size' => 1400, 'align' => 'ctr']),
-            $this->tableCell('Permanent Problem List', ['bold' => true, 'italic' => true, 'size' => 1400, 'align' => 'ctr']),
+            $this->tableCell('Subjektif', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr', 'borderColor' => $border]),
+            $this->tableCell('Objektif', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr', 'borderColor' => $border]),
+            $this->tableCell('Temporary Problem List', ['bold' => true, 'italic' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr', 'borderColor' => $border]),
+            $this->tableCell('Permanent Problem List', ['bold' => true, 'italic' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr', 'borderColor' => $border]),
         ]);
 
         // Row 3: Content row
-        $rowsXml .= $this->tableRow(5500000, [
-            $this->tableCell("{{problem_id_subjective_{$suffix}}}", ['size' => 1150]),
-            $this->tableCell("{{problem_id_objective_{$suffix}}}", ['size' => 1150]),
-            $this->tableCell($tempTag, ['size' => 1150]),
-            $this->tableCell($permTag, ['size' => 1150]),
+        $rowsXml .= $this->tableRow(5838000, [
+            $this->tableCell("{{problem_id_subjective_{$suffix}}}", ['size' => 1150, 'borderColor' => $border]),
+            $this->tableCell("{{problem_id_objective_{$suffix}}}", ['size' => 1150, 'borderColor' => $border]),
+            $this->tableCell($tempTag, ['size' => 1150, 'borderColor' => $border]),
+            $this->tableCell($permTag, ['size' => 1150, 'borderColor' => $border]),
         ]);
 
-        $tbl = $this->tableGraphicFrame(2, 'ProblemTable_' . $suffix, 196000, 180000, 11800000, 6460000, $cols, $rowsXml);
+        $tbl = $this->tableGraphicFrame(2, 'ProblemTable_'.$suffix, 120000, 60000, 11952000, 6738000, $cols, $rowsXml);
 
         return $this->wrapSlide($tbl);
     }
@@ -393,8 +419,8 @@ class DefaultPptTemplateBuilder
 
         // Row 1: Assessment | Planning (span 4)
         $rowsXml .= $this->tableRow(520000, [
-            $this->tableCell('Assessment', ['bold' => true, 'size' => 1400, 'align' => 'ctr']),
-            $this->tableCell('Planning', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'gridSpan' => 4]),
+            $this->tableCell('Assessment', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Planning', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'anchor' => 'ctr', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true]),
             $this->tableCell('', ['hMerge' => true]),
             $this->tableCell('', ['hMerge' => true]),
@@ -403,16 +429,16 @@ class DefaultPptTemplateBuilder
         // Row 2: Dx Utama : (rowSpan 3) | Pdx | Ptx | Pmx | Edukasi
         $rowsXml .= $this->tableRow(460000, [
             $this->tableCell('Dx Utama :', ['bold' => true, 'size' => 1350, 'rowSpan' => 3]),
-            $this->tableCell('Diagnosis (Pdx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Terapi (Ptx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Monitoring (Pmx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Edukasi', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
+            $this->tableCell('Diagnosis (Pdx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Terapi (Ptx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Monitoring (Pmx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Edukasi', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
         ]);
 
         // Row 3: Dx Utama Name (#D9D9D9 banner, span 4)
         $rowsXml .= $this->tableRow(420000, [
             $this->tableCell('', ['vMerge' => true]),
-            $this->tableCell('{{dx_primary_name}}', ['bold' => true, 'size' => 1250, 'align' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
+            $this->tableCell('{{dx_primary_name}}', ['bold' => false, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
@@ -430,7 +456,7 @@ class DefaultPptTemplateBuilder
         // Row 5: Dx Sekunder: (rowSpan 2) | Dx Sekunder 1 Name (#D9D9D9 banner, span 4)
         $rowsXml .= $this->tableRow(420000, [
             $this->tableCell('Dx Sekunder:', ['bold' => true, 'size' => 1350, 'rowSpan' => 2]),
-            $this->tableCell('{{dx_secondary_1_name}}', ['bold' => true, 'size' => 1250, 'align' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
+            $this->tableCell('{{dx_secondary_1_name}}', ['bold' => false, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
@@ -456,8 +482,8 @@ class DefaultPptTemplateBuilder
         $rowsXml = '';
 
         $rowsXml .= $this->tableRow(520000, [
-            $this->tableCell('Assessment', ['bold' => true, 'size' => 1400, 'align' => 'ctr']),
-            $this->tableCell('Planning', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'gridSpan' => 4]),
+            $this->tableCell('Assessment', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Planning', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'anchor' => 'ctr', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true]),
             $this->tableCell('', ['hMerge' => true]),
             $this->tableCell('', ['hMerge' => true]),
@@ -465,15 +491,15 @@ class DefaultPptTemplateBuilder
 
         $rowsXml .= $this->tableRow(460000, [
             $this->tableCell('Dx Sekunder :', ['bold' => true, 'size' => 1350, 'rowSpan' => 5]),
-            $this->tableCell('Diagnosis (Pdx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Terapi (Ptx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Monitoring (Pmx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Edukasi', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
+            $this->tableCell('Diagnosis (Pdx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Terapi (Ptx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Monitoring (Pmx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Edukasi', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
         ]);
 
         $rowsXml .= $this->tableRow(420000, [
             $this->tableCell('', ['vMerge' => true]),
-            $this->tableCell('{{dx_secondary_2_name}}', ['bold' => true, 'size' => 1250, 'align' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
+            $this->tableCell('{{dx_secondary_2_name}}', ['bold' => false, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
@@ -489,7 +515,7 @@ class DefaultPptTemplateBuilder
 
         $rowsXml .= $this->tableRow(420000, [
             $this->tableCell('', ['vMerge' => true]),
-            $this->tableCell('{{dx_secondary_3_name}}', ['bold' => true, 'size' => 1250, 'align' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
+            $this->tableCell('{{dx_secondary_3_name}}', ['bold' => false, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
@@ -514,8 +540,8 @@ class DefaultPptTemplateBuilder
         $rowsXml = '';
 
         $rowsXml .= $this->tableRow(520000, [
-            $this->tableCell('Assessment', ['bold' => true, 'size' => 1400, 'align' => 'ctr']),
-            $this->tableCell('Planning', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'gridSpan' => 4]),
+            $this->tableCell('Assessment', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Planning', ['bold' => true, 'size' => 1400, 'align' => 'ctr', 'anchor' => 'ctr', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true]),
             $this->tableCell('', ['hMerge' => true]),
             $this->tableCell('', ['hMerge' => true]),
@@ -523,15 +549,15 @@ class DefaultPptTemplateBuilder
 
         $rowsXml .= $this->tableRow(460000, [
             $this->tableCell('Dx Komplikasi :', ['bold' => true, 'size' => 1350, 'rowSpan' => 3]),
-            $this->tableCell('Diagnosis (Pdx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Terapi (Ptx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Monitoring (Pmx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
-            $this->tableCell('Edukasi', ['bold' => true, 'size' => 1300, 'align' => 'ctr']),
+            $this->tableCell('Diagnosis (Pdx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Terapi (Ptx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Monitoring (Pmx)', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
+            $this->tableCell('Edukasi', ['bold' => true, 'size' => 1300, 'align' => 'ctr', 'anchor' => 'ctr']),
         ]);
 
         $rowsXml .= $this->tableRow(420000, [
             $this->tableCell('', ['vMerge' => true]),
-            $this->tableCell('{{dx_complication_name}}', ['bold' => true, 'size' => 1250, 'align' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
+            $this->tableCell('{{dx_complication_name}}', ['bold' => false, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'fill' => 'D9D9D9', 'gridSpan' => 4]),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
             $this->tableCell('', ['hMerge' => true, 'fill' => 'D9D9D9']),
@@ -562,17 +588,17 @@ class DefaultPptTemplateBuilder
     protected function wrapSlide(string $innerShapesXml): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
-            . '<p:cSld>'
-            . '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'
-            . '<p:spTree>'
-            . '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
-            . '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
-            . $innerShapesXml
-            . '</p:spTree>'
-            . '</p:cSld>'
-            . '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>'
-            . '</p:sld>';
+            .'<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            .'<p:cSld>'
+            .'<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>'
+            .'<p:spTree>'
+            .'<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+            .'<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+            .$innerShapesXml
+            .'</p:spTree>'
+            .'</p:cSld>'
+            .'<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>'
+            .'</p:sld>';
     }
 
     protected function textBoxShape(int $id, string $name, int $x, int $y, int $cx, int $cy, array $paragraphs): string
@@ -597,17 +623,32 @@ class DefaultPptTemplateBuilder
             $txt = htmlspecialchars((string) $p['text'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
             $sz = (int) ($p['size'] ?? 1500);
             $b = ! empty($p['bold']) ? ' b="1"' : '';
-            $algn = ! empty($p['align']) ? ' algn="' . $p['align'] . '"' : '';
-            $spcAft = isset($p['spcAft']) ? '<a:spcAft><a:spcPts val="' . (int) $p['spcAft'] . '"/></a:spcAft>' : '';
-            $pXml .= "<a:p><a:pPr{$algn}>{$spcAft}</a:pPr><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:rPr><a:t xml:space=\"preserve\">{$txt}</a:t></a:r></a:p>";
+            $pPrAttrs = '';
+            if (isset($p['marL'])) {
+                $pPrAttrs .= ' marL="'.(int) $p['marL'].'"';
+            }
+            if (isset($p['indent'])) {
+                $pPrAttrs .= ' indent="'.(int) $p['indent'].'"';
+            }
+            if (! empty($p['align'])) {
+                $pPrAttrs .= ' algn="'.$p['align'].'"';
+            }
+            $spcBef = isset($p['spcBef']) ? '<a:spcBef><a:spcPts val="'.(int) $p['spcBef'].'"/></a:spcBef>' : '';
+            $spcAft = isset($p['spcAft']) ? '<a:spcAft><a:spcPts val="'.(int) $p['spcAft'].'"/></a:spcAft>' : '';
+            $bulletXml = '';
+            if (! empty($p['bullet'])) {
+                $buChar = htmlspecialchars((string) $p['bullet'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
+                $bulletXml = "<a:buFont typeface=\"Arial\"/><a:buChar char=\"{$buChar}\"/>";
+            }
+            $pXml .= "<a:p><a:pPr{$pPrAttrs}>{$spcBef}{$spcAft}{$bulletXml}</a:pPr><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:rPr><a:t xml:space=\"preserve\">{$txt}</a:t></a:r></a:p>";
         }
 
-        return "<p:sp>"
-            . "<p:nvSpPr><p:cNvPr id=\"{$id}\" name=\"{$escName}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
-            . "<p:spPr><a:xfrm><a:off x=\"{$x}\" y=\"{$y}\"/><a:ext cx=\"{$cx}\" cy=\"{$cy}\"/></a:xfrm>"
-            . "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{$fillAndBorder}</p:spPr>"
-            . "<p:txBody><a:bodyPr wrap=\"square\" lIns=\"91440\" tIns=\"68580\" rIns=\"91440\" bIns=\"68580\"><a:normAutofit fontScale=\"85000\" lnSpcReduction=\"10000\"/></a:bodyPr><a:lstStyle/>{$pXml}</p:txBody>"
-            . "</p:sp>";
+        return '<p:sp>'
+            ."<p:nvSpPr><p:cNvPr id=\"{$id}\" name=\"{$escName}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
+            ."<p:spPr><a:xfrm><a:off x=\"{$x}\" y=\"{$y}\"/><a:ext cx=\"{$cx}\" cy=\"{$cy}\"/></a:xfrm>"
+            ."<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{$fillAndBorder}</p:spPr>"
+            ."<p:txBody><a:bodyPr wrap=\"square\" lIns=\"91440\" tIns=\"68580\" rIns=\"91440\" bIns=\"68580\"><a:normAutofit fontScale=\"85000\" lnSpcReduction=\"10000\"/></a:bodyPr><a:lstStyle/>{$pXml}</p:txBody>"
+            .'</p:sp>';
     }
 
     protected function tableGraphicFrame(int $id, string $name, int $x, int $y, int $cx, int $cy, array $colWidths, string $rowsXml): string
@@ -618,28 +659,28 @@ class DefaultPptTemplateBuilder
             $gridCols .= "<a:gridCol w=\"{$w}\"/>";
         }
 
-        return "<p:graphicFrame>"
-            . "<p:nvGraphicFramePr><p:cNvPr id=\"{$id}\" name=\"{$escName}\"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>"
-            . "<p:xfrm><a:off x=\"{$x}\" y=\"{$y}\"/><a:ext cx=\"{$cx}\" cy=\"{$cy}\"/></p:xfrm>"
-            . "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\">"
-            . "<a:tbl><a:tblPr/><a:tblGrid>{$gridCols}</a:tblGrid>{$rowsXml}</a:tbl>"
-            . "</a:graphicData></a:graphic>"
-            . "</p:graphicFrame>";
+        return '<p:graphicFrame>'
+            ."<p:nvGraphicFramePr><p:cNvPr id=\"{$id}\" name=\"{$escName}\"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>"
+            ."<p:xfrm><a:off x=\"{$x}\" y=\"{$y}\"/><a:ext cx=\"{$cx}\" cy=\"{$cy}\"/></p:xfrm>"
+            .'<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
+            ."<a:tbl><a:tblPr/><a:tblGrid>{$gridCols}</a:tblGrid>{$rowsXml}</a:tbl>"
+            .'</a:graphicData></a:graphic>'
+            .'</p:graphicFrame>';
     }
 
     protected function tableRow(int $height, array $cellsXml): string
     {
-        return "<a:tr h=\"{$height}\">" . implode('', $cellsXml) . '</a:tr>';
+        return "<a:tr h=\"{$height}\">".implode('', $cellsXml).'</a:tr>';
     }
 
     protected function tableCell(string $text, array $opts = []): string
     {
         $attrs = '';
         if (! empty($opts['gridSpan'])) {
-            $attrs .= ' gridSpan="' . (int) $opts['gridSpan'] . '"';
+            $attrs .= ' gridSpan="'.(int) $opts['gridSpan'].'"';
         }
         if (! empty($opts['rowSpan'])) {
-            $attrs .= ' rowSpan="' . (int) $opts['rowSpan'] . '"';
+            $attrs .= ' rowSpan="'.(int) $opts['rowSpan'].'"';
         }
         if (! empty($opts['hMerge'])) {
             $attrs .= ' hMerge="1"';
@@ -651,21 +692,23 @@ class DefaultPptTemplateBuilder
         $sz = (int) ($opts['size'] ?? 1200);
         $b = ! empty($opts['bold']) ? ' b="1"' : '';
         $i = ! empty($opts['italic']) ? ' i="1"' : '';
-        $algn = ! empty($opts['align']) ? ' algn="' . $opts['align'] . '"' : '';
+        $algn = ! empty($opts['align']) ? ' algn="'.$opts['align'].'"' : '';
+        $anchor = $opts['anchor'] ?? 't';
         $fill = $opts['fill'] ?? 'FFFFFF';
+        $borderColor = $opts['borderColor'] ?? '000000';
         $escText = htmlspecialchars($text, ENT_XML1 | ENT_QUOTES, 'UTF-8');
 
-        $borders = '<a:lnL w="6350"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnL>'
-            . '<a:lnR w="6350"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnR>'
-            . '<a:lnT w="6350"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnT>'
-            . '<a:lnB w="6350"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:lnB>';
+        $borders = "<a:lnL w=\"6350\"><a:solidFill><a:srgbClr val=\"{$borderColor}\"/></a:solidFill></a:lnL>"
+            ."<a:lnR w=\"6350\"><a:solidFill><a:srgbClr val=\"{$borderColor}\"/></a:solidFill></a:lnR>"
+            ."<a:lnT w=\"6350\"><a:solidFill><a:srgbClr val=\"{$borderColor}\"/></a:solidFill></a:lnT>"
+            ."<a:lnB w=\"6350\"><a:solidFill><a:srgbClr val=\"{$borderColor}\"/></a:solidFill></a:lnB>";
 
         return "<a:tc{$attrs}>"
-            . "<a:txBody><a:bodyPr wrap=\"square\"/><a:lstStyle/>"
-            . "<a:p><a:pPr{$algn}/><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}{$i}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:rPr><a:t xml:space=\"preserve\">{$escText}</a:t></a:r></a:p>"
-            . "</a:txBody>"
-            . "<a:tcPr marL=\"91440\" marR=\"91440\" marT=\"68580\" marB=\"68580\" anchor=\"t\">{$borders}<a:solidFill><a:srgbClr val=\"{$fill}\"/></a:solidFill></a:tcPr>"
-            . "</a:tc>";
+            .'<a:txBody><a:bodyPr wrap="square"/><a:lstStyle/>'
+            ."<a:p><a:pPr{$algn}/><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}{$i}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:rPr><a:t xml:space=\"preserve\">{$escText}</a:t></a:r></a:p>"
+            .'</a:txBody>'
+            ."<a:tcPr marL=\"100000\" marR=\"100000\" marT=\"75000\" marB=\"75000\" anchor=\"{$anchor}\">{$borders}<a:solidFill><a:srgbClr val=\"{$fill}\"/></a:solidFill></a:tcPr>"
+            .'</a:tc>';
     }
 
     protected function contentTypesXml(int $slideCount): string
@@ -676,33 +719,33 @@ class DefaultPptTemplateBuilder
         }
 
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-            . '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-            . '<Default Extension="xml" ContentType="application/xml"/>'
-            . '<Default Extension="png" ContentType="image/png"/>'
-            . '<Default Extension="jpg" ContentType="image/jpeg"/>'
-            . '<Default Extension="jpeg" ContentType="image/jpeg"/>'
-            . '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
-            . '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
-            . '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
-            . '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
-            . '<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/>'
-            . '<Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/>'
-            . '<Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>'
-            . '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
-            . '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
-            . $slideOverrides
-            . '</Types>';
+            .'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            .'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            .'<Default Extension="xml" ContentType="application/xml"/>'
+            .'<Default Extension="png" ContentType="image/png"/>'
+            .'<Default Extension="jpg" ContentType="image/jpeg"/>'
+            .'<Default Extension="jpeg" ContentType="image/jpeg"/>'
+            .'<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+            .'<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
+            .'<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>'
+            .'<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+            .'<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/>'
+            .'<Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/>'
+            .'<Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>'
+            .'<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+            .'<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+            .$slideOverrides
+            .'</Types>';
     }
 
     protected function rootRelsXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
-            . '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
-            . '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
-            . '</Relationships>';
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            .'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>'
+            .'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+            .'<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>'
+            .'</Relationships>';
     }
 
     protected function presentationXml(int $slideCount): string
@@ -710,17 +753,17 @@ class DefaultPptTemplateBuilder
         $sldIds = '';
         for ($i = 1; $i <= $slideCount; $i++) {
             $id = 255 + $i;
-            $rId = 'rId' . ($i + 1);
+            $rId = 'rId'.($i + 1);
             $sldIds .= "<p:sldId id=\"{$id}\" r:id=\"{$rId}\"/>";
         }
 
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
-            . '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
-            . '<p:sldIdLst>' . $sldIds . '</p:sldIdLst>'
-            . '<p:sldSz cx="12192000" cy="6858000"/>'
-            . '<p:notesSz cx="6858000" cy="9144000"/>'
-            . '</p:presentation>';
+            .'<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            .'<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+            .'<p:sldIdLst>'.$sldIds.'</p:sldIdLst>'
+            .'<p:sldSz cx="12192000" cy="6858000"/>'
+            .'<p:notesSz cx="6858000" cy="9144000"/>'
+            .'</p:presentation>';
     }
 
     protected function presentationRelsXml(int $slideCount): string
@@ -742,107 +785,107 @@ class DefaultPptTemplateBuilder
         $rels .= "<Relationship Id=\"rId{$nextId}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles\" Target=\"tableStyles.xml\"/>";
 
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            . $rels
-            . '</Relationships>';
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            .$rels
+            .'</Relationships>';
     }
 
     protected function slideRelsXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
-            . '</Relationships>';
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            .'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+            .'</Relationships>';
     }
 
     protected function slideMasterXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
-            . '<p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>'
-            . '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
-            . '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
-            . '</p:spTree></p:cSld>'
-            . '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
-            . '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
-            . '</p:sldMaster>';
+            .'<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            .'<p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>'
+            .'<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+            .'<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+            .'</p:spTree></p:cSld>'
+            .'<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+            .'<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>'
+            .'</p:sldMaster>';
     }
 
     protected function slideMasterRelsXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
-            . '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
-            . '</Relationships>';
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            .'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>'
+            .'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>'
+            .'</Relationships>';
     }
 
     protected function slideLayoutXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1">'
-            . '<p:cSld name="Morning Report Clean">'
-            . '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
-            . '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
-            . '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
+            .'<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1">'
+            .'<p:cSld name="Morning Report Clean">'
+            .'<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
+            .'<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+            .'</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>';
     }
 
     protected function slideLayoutRelsXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
-            . '</Relationships>';
+            .'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            .'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>'
+            .'</Relationships>';
     }
 
     protected function themeXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Morning Report Academic">'
-            . '<a:themeElements>'
-            . '<a:clrScheme name="Clinical">'
-            . '<a:dk1><a:srgbClr val="000000"/></a:dk1>'
-            . '<a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
-            . '<a:dk2><a:srgbClr val="1E293B"/></a:dk2>'
-            . '<a:lt2><a:srgbClr val="F8FAFC"/></a:lt2>'
-            . '<a:accent1><a:srgbClr val="2563EB"/></a:accent1>'
-            . '<a:accent2><a:srgbClr val="0EA5E9"/></a:accent2>'
-            . '<a:accent3><a:srgbClr val="10B981"/></a:accent3>'
-            . '<a:accent4><a:srgbClr val="F59E0B"/></a:accent4>'
-            . '<a:accent5><a:srgbClr val="6366F1"/></a:accent5>'
-            . '<a:accent6><a:srgbClr val="D9D9D9"/></a:accent6>'
-            . '<a:hlink><a:srgbClr val="2563EB"/></a:hlink>'
-            . '<a:folHlink><a:srgbClr val="1D4ED8"/></a:folHlink>'
-            . '</a:clrScheme>'
-            . '<a:fontScheme name="Arial">'
-            . '<a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>'
-            . '<a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>'
-            . '</a:fontScheme>'
-            . '<a:fmtScheme name="Clean">'
-            . '<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
-            . '<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
-            . '<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>'
-            . '<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>'
-            . '</a:fmtScheme>'
-            . '</a:themeElements></a:theme>';
+            .'<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Morning Report Academic">'
+            .'<a:themeElements>'
+            .'<a:clrScheme name="Clinical">'
+            .'<a:dk1><a:srgbClr val="000000"/></a:dk1>'
+            .'<a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>'
+            .'<a:dk2><a:srgbClr val="1E293B"/></a:dk2>'
+            .'<a:lt2><a:srgbClr val="F8FAFC"/></a:lt2>'
+            .'<a:accent1><a:srgbClr val="2563EB"/></a:accent1>'
+            .'<a:accent2><a:srgbClr val="0EA5E9"/></a:accent2>'
+            .'<a:accent3><a:srgbClr val="10B981"/></a:accent3>'
+            .'<a:accent4><a:srgbClr val="F59E0B"/></a:accent4>'
+            .'<a:accent5><a:srgbClr val="6366F1"/></a:accent5>'
+            .'<a:accent6><a:srgbClr val="D9D9D9"/></a:accent6>'
+            .'<a:hlink><a:srgbClr val="2563EB"/></a:hlink>'
+            .'<a:folHlink><a:srgbClr val="1D4ED8"/></a:folHlink>'
+            .'</a:clrScheme>'
+            .'<a:fontScheme name="Arial">'
+            .'<a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>'
+            .'<a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>'
+            .'</a:fontScheme>'
+            .'<a:fmtScheme name="Clean">'
+            .'<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>'
+            .'<a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="25400"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>'
+            .'<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>'
+            .'<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>'
+            .'</a:fmtScheme>'
+            .'</a:themeElements></a:theme>';
     }
 
     protected function presPropsXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<p:presProps xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>';
+            .'<p:presProps xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>';
     }
 
     protected function viewPropsXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<p:viewProps xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>';
+            .'<p:viewProps xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>';
     }
 
     protected function tableStylesXml(): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>';
+            .'<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>';
     }
 
     protected function corePropsXml(string $title): string
@@ -850,18 +893,18 @@ class DefaultPptTemplateBuilder
         $t = htmlspecialchars($title, ENT_XML1 | ENT_QUOTES, 'UTF-8');
 
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
-            . "<dc:title>{$t}</dc:title>"
-            . '<dc:creator>AI SOAP Generator</dc:creator>'
-            . '</cp:coreProperties>';
+            .'<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+            ."<dc:title>{$t}</dc:title>"
+            .'<dc:creator>AI SOAP Generator</dc:creator>'
+            .'</cp:coreProperties>';
     }
 
     protected function appPropsXml(int $slideCount): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            . '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
-            . '<Application>AI SOAP Generator</Application>'
-            . "<Slides>{$slideCount}</Slides>"
-            . '</Properties>';
+            .'<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+            .'<Application>AI SOAP Generator</Application>'
+            ."<Slides>{$slideCount}</Slides>"
+            .'</Properties>';
     }
 }

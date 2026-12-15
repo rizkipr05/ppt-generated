@@ -20,6 +20,7 @@ class UpdateSoapReviewRequest extends FormRequest
             'ai_planning' => ['nullable', 'string', 'max:15000'],
             'ai_generated_narrative' => ['required', 'string', 'max:30000'],
             'notes' => ['nullable', 'string', 'max:500'],
+            'ppt_file_name' => ['nullable', 'string', 'max:150'],
         ];
     }
 }

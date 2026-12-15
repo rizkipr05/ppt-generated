@@ -49,16 +49,17 @@ class SmokeRoutesTest extends TestCase
             ->assertDontSee('Upload Template PPTX Baru')
             ->assertDontSee('Referensi Placeholder Resmi');
 
-        // Pastikan kedua template default tersedia di database & preview contohnya berfungsi (baik mode terisi maupun placeholder)
+        // Pastikan hanya 1 template default (15 slide) tersedia di database & preview contohnya berfungsi
         $templates = PptTemplate::query()->orderByDesc('slide_count')->get();
-        $this->assertCount(2, $templates);
-        $this->assertSame([15, 12], $templates->pluck('slide_count')->all());
+        $this->assertCount(1, $templates);
+        $this->assertSame([15], $templates->pluck('slide_count')->all());
 
         foreach ($templates as $tpl) {
             $this->get(route('files.ppt-templates.preview', $tpl))
                 ->assertStatus(200)
                 ->assertSee('Identitas Pasien')
-                ->assertSee('DM Hiperglikemi');
+                ->assertSee('DM Hiperglikemi')
+                ->assertSee('Pemeriksaan CXR IGD');
 
             $this->get(route('files.ppt-templates.preview', ['pptTemplate' => $tpl, 'raw' => 1]))
                 ->assertStatus(200)
@@ -86,33 +87,36 @@ class SmokeRoutesTest extends TestCase
         // Halaman template terpisah dokter & daftar placeholder otomatis sudah dihapus
         $this->get('/dokter/ppt-templates')->assertStatus(404);
 
-        // Langkah 1 di Buat SOAP menampilkan pilihan Template 1 & Template 2 (tanpa Daftar Placeholder Otomatis)
+        // Langkah 1 di Buat SOAP menampilkan hanya Template 1 (15 Slide)
         $this->get('/dokter/soap/create')
             ->assertStatus(200)
             ->assertSee('Pilihan Template Morning Report Tersedia')
             ->assertSee('Template 1')
-            ->assertSee('Template 2')
+            ->assertDontSee('Template 2')
             ->assertDontSee('Daftar Placeholder Otomatis')
             ->assertDontSee('Input Manual SOAP');
 
-        // Langkah 2 di Buat SOAP membuka form input setelah memilih Template 2 (12 Slide)
-        $template2 = $templates->firstWhere('slide_count', 12);
-        $this->get('/dokter/soap/create?template_id='.$template2->id)
+        // Langkah 2 di Buat SOAP membuka form input setelah memilih Template 1 (15 Slide)
+        $template1 = $templates->firstWhere('slide_count', 15);
+        $this->get('/dokter/soap/create?template_id='.$template1->id)
             ->assertStatus(200)
             ->assertSee('Input Manual SOAP')
             ->assertDontSee('Daftar Placeholder Otomatis');
 
-        // Tab Upload Foto di Buat SOAP mengarah ke endpoint otomatis upload-generate dan tidak menerima PDF
-        $this->get('/dokter/soap/create?template_id='.$template2->id.'&method=ocr')
+        // Halaman Buat SOAP menampilkan Input Manual SOAP dan Tempel Catatan HP, tanpa tab Upload Foto (OCR)
+        $this->get('/dokter/soap/create?template_id='.$template1->id)
             ->assertStatus(200)
-            ->assertSee(route('doctor.soap.upload-generate'))
-            ->assertSee('soap_documents[]');
+            ->assertSee('Input Manual SOAP')
+            ->assertSee('Tempel Catatan HP')
+            ->assertDontSee('Upload Foto Catatan SOAP')
+            ->assertDontSee('soap_documents[]')
+            ->assertDontSee("setTab('ocr')", false);
 
         // PDF harus ditolak oleh validasi upload foto SOAP
         $rejectedPdf = UploadedFile::fake()->create('formulir_soap.pdf', 12, 'application/pdf');
         $this->post(route('doctor.soap.upload-generate'), [
             'soap_documents' => [$rejectedPdf],
-            'preferred_ppt_template_id' => $template2->id,
+            'preferred_ppt_template_id' => $template1->id,
         ])->assertSessionHasErrors('soap_documents.0');
 
         // Ekstrak multi-foto ke form (Menu Edit Form) harus menerima banyak foto dan menolak PDF
@@ -139,12 +143,12 @@ class SmokeRoutesTest extends TestCase
             ],
             'ekg_image' => $ekgPhoto,
             'clinical_images' => [$clinicalPhoto],
-            'preferred_ppt_template_id' => $template2->id,
+            'preferred_ppt_template_id' => $template1->id,
         ]);
         $ocrSoap = SoapRecord::query()->latest('id')->firstOrFail();
         $uploadResponse->assertRedirect(route('doctor.soap.review', $ocrSoap));
         $this->assertSame(SoapRecord::INPUT_OCR, $ocrSoap->input_method);
-        $this->assertSame($template2->id, $ocrSoap->preferred_ppt_template_id);
+        $this->assertSame($template1->id, $ocrSoap->preferred_ppt_template_id);
         $this->assertSame(4, $ocrSoap->attachments()->count());
         $this->assertSame(2, $ocrSoap->attachments()->where('attachment_type', 'soap_form')->count());
         $this->assertSame(1, $ocrSoap->attachments()->where('attachment_type', 'ekg_image')->count());
@@ -156,7 +160,7 @@ class SmokeRoutesTest extends TestCase
             'patient_id' => $patient->id,
             'exam_date' => now()->format('Y-m-d'),
             'department' => 'IGD dan Safir',
-            'preferred_ppt_template_id' => $template2->id,
+            'preferred_ppt_template_id' => $template1->id,
             'input_method' => 'manual',
             'action' => 'process_ai',
             'anamnesis_type' => 'Autoanamnesis',
@@ -174,7 +178,7 @@ class SmokeRoutesTest extends TestCase
 
         $createdSoap = SoapRecord::query()->latest('id')->firstOrFail();
         $this->assertSame(SoapRecord::STATUS_WAITING_REVIEW, $createdSoap->status);
-        $this->assertSame($template2->id, $createdSoap->preferred_ppt_template_id);
+        $this->assertSame($template1->id, $createdSoap->preferred_ppt_template_id);
 
         $this->get(route('doctor.soap.review', $createdSoap))->assertStatus(200);
 

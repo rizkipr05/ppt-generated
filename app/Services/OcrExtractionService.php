@@ -7,6 +7,8 @@ use App\Models\SoapRecord;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Smalot\PdfParser\Parser as PdfParser;
 use Throwable;
 
@@ -664,8 +666,29 @@ class OcrExtractionService
         }
         $fields['exam_date'] = $this->normalizeDate($examDateRaw);
 
+        $matchedSpans = [];
+        $usedFreeformChief = $this->extractInlineFreeformFields($normalized, $fields, $matchedSpans);
+
+        if ($fields['chief_complaint'] === '' && $fields['history_of_present_illness'] === '') {
+            $this->extractUnlabeledFreeformComplaint($normalized, $fields, $colonLabelMap, $matchedSpans);
+        }
+
         if ($fields['history_of_present_illness'] === '') {
-            $fields['history_of_present_illness'] = $this->composeHistoryOfPresentIllness($fields);
+            $composed = $this->composeHistoryOfPresentIllness($fields);
+            if ($composed !== '') {
+                $fields['history_of_present_illness'] = $composed;
+            } elseif ($usedFreeformChief && $fields['chief_complaint'] !== '') {
+                $ccLower = mb_strtolower(trim($fields['chief_complaint']));
+                $hpiSentence = "Pasien datang dengan keluhan utama {$ccLower}";
+                if ($fields['complaint_onset'] !== '') {
+                    $hpiSentence .= ' sejak '.trim($fields['complaint_onset']);
+                }
+                $hpiSentence .= '.';
+                if ($fields['complaint_chronology'] !== '') {
+                    $hpiSentence .= ' '.ucfirst(trim($fields['complaint_chronology']));
+                }
+                $fields['history_of_present_illness'] = $hpiSentence;
+            }
         }
 
         if ($fields['physical_examination'] === '') {
@@ -673,6 +696,196 @@ class OcrExtractionService
         }
 
         return $fields;
+    }
+
+    /**
+     * Extract fields from casual / single-line / colon-less notes (e.g. "nama rizki umur 19 keluhan mual riwayat maag").
+     * Only fills fields that are still empty after structured line-by-line parsing.
+     *
+     * @param  array<string, string>  $fields
+     * @param  array<int, string>  $matchedSpans
+     */
+    protected function extractInlineFreeformFields(string $text, array &$fields, array &$matchedSpans = []): bool
+    {
+        $flat = trim((string) (preg_replace('/\s+/u', ' ', $text) ?? $text));
+        if ($flat === '') {
+            return false;
+        }
+
+        $boundary = '(?=\s+(?:\d+[\.\)]\s*)?(?:nama(?:\s+pasien)?|umur|usia|no\.?\s*rm|rm|jenis\s+kelamin|jk|alamat|agama|pendidikan|pekerjaan|keluhan(?:\s+utama)?|ku|onset|kronologi|riwayat(?:\s+penyakit\s+dahulu|\s+mrs|\s+rms|\s+opname|\s+rawat\s+inap|\s+(?:penyakit\s+)?keluarga|\s+(?:pengobatan|obat)|\s+alergi|\s+sosial)?|rpd|rpk|rpo|alergi|tekanan\s+darah|td|nadi|hr|suhu|temp|rr|spo2)\b(?:\s*[:\-]|\s+)|$)';
+
+        $specs = [
+            'patient_name' => 'nama(?:\s+pasien)?',
+            'age' => 'umur|usia',
+            'medical_record_number' => 'no\.?\s*rm|rm',
+            'gender' => 'jenis\s+kelamin|jk',
+            'address' => 'alamat',
+            'religion' => 'agama',
+            'education_level' => 'pendidikan',
+            'occupation' => 'pekerjaan',
+            'chief_complaint' => 'keluhan(?:\s+utama)?|ku',
+            'complaint_onset' => 'onset',
+            'complaint_chronology' => 'kronologi',
+            'hospitalization_history' => 'riwayat\s+(?:mrs|rms|opname|rawat\s+inap)',
+            'family_history' => 'riwayat\s+(?:penyakit\s+)?keluarga|rpk',
+            'medication_history' => 'riwayat\s+(?:pengobatan|obat)|rpo',
+            'allergy_history' => 'riwayat\s+alergi|alergi',
+            'social_history' => 'riwayat\s+sosial',
+            'past_medical_history' => 'riwayat\s+penyakit\s+dahulu|rpd|riwayat(?!\s+(?:penyakit\s+keluarga|keluarga|pengobatan|obat|alergi|sosial|mrs|rms|opname|rawat\s+inap)\b)',
+            'blood_pressure' => 'tekanan\s+darah|td',
+            'heart_rate' => 'nadi|hr',
+            'temperature' => 'suhu|temp',
+            'respiratory_rate' => 'rr',
+            'oxygen_saturation' => 'spo2',
+        ];
+
+        $usedFreeformChief = false;
+
+        foreach ($specs as $fieldKey => $labelPattern) {
+            if (($fields[$fieldKey] ?? '') !== '') {
+                continue;
+            }
+
+            $regex = '/(?:^|\s)(?:'.$labelPattern.')(?:\s*[:\-]\s*|\s+)(.+?)'.$boundary.'/iu';
+            if (! preg_match($regex, $flat, $m)) {
+                continue;
+            }
+
+            $matchedSpan = trim($m[0]);
+            if ($matchedSpan !== '') {
+                $matchedSpans[] = $matchedSpan;
+            }
+
+            $val = trim($m[1], " \t\n\r\0\x0B,.;:-");
+            if ($val === '' || preg_match('/^(?:x+|\.{2,})$/i', $val)) {
+                continue;
+            }
+
+            if ($fieldKey === 'patient_name') {
+                $fields['patient_name'] = mb_convert_case($val, MB_CASE_TITLE, 'UTF-8');
+            } elseif ($fieldKey === 'age') {
+                $fields['age'] = preg_replace('/\D+/', '', $val) ?? '';
+            } elseif ($fieldKey === 'gender') {
+                $gLower = strtolower($val);
+                if (str_starts_with($gLower, 'p') || str_contains($gLower, 'wanita') || str_contains($gLower, 'perempuan')) {
+                    $fields['gender'] = 'P';
+                } elseif (str_starts_with($gLower, 'l') || str_contains($gLower, 'pria') || str_contains($gLower, 'laki')) {
+                    $fields['gender'] = 'L';
+                }
+            } elseif ($fieldKey === 'chief_complaint') {
+                $fields['chief_complaint'] = ucfirst($val);
+                $usedFreeformChief = true;
+            } elseif ($fieldKey === 'allergy_history') {
+                $fields['allergy_history'] = preg_match('/^(?:tidak\s*ada|tdk\s*ada|ga\s*ada|gaada|tidak|tdk|disangkal|-)$/i', $val)
+                    ? 'Riwayat alergi obat dan makanan disangkal.'
+                    : ucfirst($val);
+            } elseif ($fieldKey === 'past_medical_history') {
+                if (preg_match('/^(?:tidak\s*ada|tdk\s*ada|ga\s*ada|gaada|tidak|tdk|disangkal|-)$/i', $val)) {
+                    $fields['past_medical_history'] = 'Riwayat penyakit dahulu disangkal.';
+                } else {
+                    $fields['past_medical_history'] = str_starts_with(mb_strtolower($val), 'riwayat')
+                        ? ucfirst($val)
+                        : 'Riwayat '.$val;
+                }
+            } elseif ($fieldKey === 'temperature') {
+                $fields['temperature'] = str_replace(',', '.', preg_replace('/[^\d\.,]/', '', $val) ?? '');
+            } elseif (in_array($fieldKey, ['heart_rate', 'respiratory_rate', 'oxygen_saturation'], true)) {
+                $fields[$fieldKey] = preg_replace('/[^\d\.]/', '', $val) ?? '';
+            } else {
+                $fields[$fieldKey] = $val;
+            }
+        }
+
+        if ($fields['age'] === '' && preg_match('/\b(\d{1,3})\s*(?:tahun|thn|th)\b/iu', $flat, $ageMatch)) {
+            $ageVal = (int) $ageMatch[1];
+            if ($ageVal >= 1 && $ageVal <= 120) {
+                $fields['age'] = (string) $ageVal;
+            }
+        }
+
+        return $usedFreeformChief;
+    }
+
+    /**
+     * Fallback for completely unlabeled short free-form messages (e.g. "mual muntah sejak pagi, nyeri ulu hati, riwayat maag").
+     *
+     * @param  array<string, string>  $fields
+     * @param  array<string, string>  $colonLabelMap
+     * @param  array<int, string>  $matchedSpans
+     */
+    protected function extractUnlabeledFreeformComplaint(
+        string $normalizedText,
+        array &$fields,
+        array $colonLabelMap,
+        array $matchedSpans
+    ): void {
+        $allColonPatterns = implode('|', array_values($colonLabelMap));
+        $remainingLines = [];
+
+        foreach (explode("\n", $normalizedText) as $rawLine) {
+            $line = trim($rawLine);
+            if ($line === '') {
+                continue;
+            }
+            if (preg_match('/^Anamnesis\s+[A-Za-z\s]+(?:\s+\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?)?$/iu', $line)) {
+                continue;
+            }
+            if (preg_match('/^(?:[✓✔☑✅○◯⚪●]|\[\s*[xXvV ]?\s*\]|\d+[\.\)]\s*|[-•*]\s*)*(?:'.$allColonPatterns.')\s*[:\-]/iu', $line)) {
+                continue;
+            }
+            $remainingLines[] = $line;
+        }
+
+        $remainder = trim((string) (preg_replace('/\s+/u', ' ', implode(' ', $remainingLines)) ?? ''));
+        foreach ($matchedSpans as $span) {
+            if ($span !== '') {
+                $remainder = str_ireplace($span, ' ', $remainder);
+            }
+        }
+
+        $remainder = trim((string) (preg_replace('/\s+/u', ' ', $remainder) ?? ''));
+        $remainder = trim((string) (preg_replace('/(?:\s*,\s*){2,}/u', ', ', $remainder) ?? $remainder));
+        $remainder = trim($remainder, " \t\n\r\0\x0B,.;:-");
+
+        if ($remainder === '' || preg_match('/^(?:x+|[\d\s\.,\-\/]+)$/i', $remainder)) {
+            return;
+        }
+
+        $chiefText = preg_replace(
+            '/^pasien\s+(?:datang\s+(?:dengan\s+)?)?(?:mengeluh(?:kan)?\s+)?(?:keluhan(?:\s+utama)?\s+)?/iu',
+            '',
+            $remainder
+        ) ?? $remainder;
+        $chiefText = trim($chiefText, " \t\n\r\0\x0B,.;:-");
+
+        if ($chiefText === '') {
+            $chiefText = $remainder;
+        }
+
+        if (mb_strlen($chiefText) > 100) {
+            $sentences = preg_split('/[.!?\n]/u', $chiefText);
+            $firstSentence = trim((string) ($sentences[0] ?? ''));
+            if ($firstSentence !== '' && mb_strlen($firstSentence) <= 100) {
+                $chiefText = $firstSentence;
+            } else {
+                $truncated = mb_substr($chiefText, 0, 100);
+                $lastSpace = mb_strrpos($truncated, ' ');
+                $chiefText = $lastSpace !== false && $lastSpace > 40
+                    ? mb_substr($truncated, 0, $lastSpace)
+                    : $truncated;
+            }
+        }
+
+        $fields['chief_complaint'] = ucfirst(trim($chiefText, " \t\n\r\0\x0B,.;:-"));
+
+        $lowerRemainder = mb_strtolower($remainder);
+        if (str_starts_with($lowerRemainder, 'pasien ')) {
+            $hpi = ucfirst($remainder);
+        } else {
+            $hpi = 'Pasien datang dengan keluhan '.lcfirst($remainder);
+        }
+
+        $fields['history_of_present_illness'] = rtrim($hpi, " \t\n\r\0\x0B.;").'.';
     }
 
     public function composeHistoryOfPresentIllness(array $fields): string
@@ -715,18 +928,169 @@ class OcrExtractionService
         }
     }
 
-    protected function extractViaAntigravity(
-        string $model,
+    /**
+     * Extract structured clinical findings from a single examination image (lab_blood, lab_urine, ekg, cxr).
+     *
+     * @return array<string, string>
+     */
+    public function extractExaminationImage(
+        string $examType,
         string $absolutePath,
-        bool $isPdf,
-        string $pdfText
+        string $mimeType,
+        string $originalName,
+        ?User $user = null
     ): array {
-        $instruction = <<<'PROMPT'
-Ekstrak formulir SOAP atau catatan Anamnesis IPD medis dari dokumen/screenshot berikut dan kembalikan HANYA JSON valid tanpa teks tambahan dengan key berikut (isi "" jika tidak tercantum atau masih XXX, jangan mengarang; jika ada daftar checklist pemeriksaan fisik dengan tanda centang kuning/hijau ✓, utamakan item yang dicentang dan catatan tambahan di bawahnya):
+        if (! is_file($absolutePath)) {
+            return [];
+        }
+
+        $instruction = $this->examImageInstruction($examType);
+        if ($instruction === '') {
+            return [];
+        }
+
+        $provider = (string) $this->settings->get('ocr_provider', config('ai_soap.ocr.provider', 'antigravity'));
+        $model = (string) $this->settings->get('ocr_model', config('ai_soap.ocr.model', 'default'));
+        $endpoint = (string) $this->settings->get('ocr_endpoint', config('ai_soap.ocr.endpoint', ''));
+        $apiKey = (string) $this->settings->resolveSecret('ocr_api_key', 'ai_soap.ocr.api_key');
+
+        if ($apiKey === '') {
+            $apiKey = (string) $this->settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key');
+        }
+        if ($endpoint === '' && ! in_array($provider, ['gemini_vision', 'gemini'], true)) {
+            $endpoint = (string) $this->settings->get('ai_endpoint', config('ai_soap.ai.endpoint', ''));
+        }
+        if (in_array($provider, ['gemini_vision', 'gemini'], true) && ($model === '' || strtolower($model) === 'default')) {
+            $model = 'gemini-3.5-flash-lite';
+        }
+
+        try {
+            if ($provider === 'antigravity') {
+                if (! $this->antigravity->isAvailable()) {
+                    return [];
+                }
+
+                $res = $this->extractViaAntigravity($model, $absolutePath, false, '', $instruction);
+
+                return is_array($res['fields'] ?? null) ? $res['fields'] : [];
+            }
+
+            if ($apiKey === '') {
+                return [];
+            }
+
+            $res = $this->extractViaProvider($provider, $model, $endpoint, $apiKey, $absolutePath, $mimeType, false, '', $instruction);
+
+            return is_array($res['fields'] ?? null) ? $res['fields'] : [];
+        } catch (Throwable $e) {
+            Log::warning('Examination image OCR extraction skipped', [
+                'exam_type' => $examType,
+                'file' => $originalName,
+                'error' => $e->getMessage(),
+            ]);
+
+            return [];
+        }
+    }
+
+    /**
+     * Extract any pending examination images attached to a SoapRecord and populate blank detail/structured fields.
+     */
+    public function extractPendingExamImagesForRecord(SoapRecord $soap, ?User $user = null): bool
+    {
+        $slotMap = [
+            'lab_blood_image' => 'lab_blood',
+            'lab_urine_image' => 'lab_urine',
+            'ekg_image' => 'ekg',
+            'cxr_image' => 'cxr',
+        ];
+
+        $attachments = $soap->attachments()
+            ->whereIn('attachment_type', array_keys($slotMap))
+            ->where('ocr_status', 'not_applicable')
+            ->get();
+
+        if ($attachments->isEmpty()) {
+            return false;
+        }
+
+        $detail = $soap->detail;
+        if (! $detail) {
+            return false;
+        }
+
+        $detailUpdates = [];
+        $structured = is_array($detail->morning_report_structured_json) ? $detail->morning_report_structured_json : [];
+        $structuredChanged = false;
+        $anyExtracted = false;
+
+        foreach ($attachments as $attachment) {
+            $examType = $slotMap[$attachment->attachment_type] ?? null;
+            if (! $examType) {
+                continue;
+            }
+
+            $absPath = Storage::disk('local')->path($attachment->stored_path);
+            $extracted = $this->extractExaminationImage(
+                $examType,
+                $absPath,
+                $attachment->mime_type ?: 'image/png',
+                $attachment->original_name,
+                $user
+            );
+
+            if ($extracted === []) {
+                continue;
+            }
+
+            $anyExtracted = true;
+            $attachment->update(['ocr_status' => 'completed']);
+
+            foreach (['lab_blood', 'lab_urine', 'ekg_findings', 'cxr_findings'] as $detailKey) {
+                $rawVal = $extracted[$detailKey] ?? '';
+                if (is_array($rawVal)) {
+                    $rawVal = implode("\n", array_filter(array_map('strval', $rawVal)));
+                }
+                $val = trim((string) $rawVal);
+                if ($val !== '' && trim((string) ($detail->{$detailKey} ?? '')) === '') {
+                    $detailUpdates[$detailKey] = $val;
+                }
+            }
+
+            foreach (['lab_chemistry_summary', 'lab_blood_impression', 'lab_urine_impression'] as $structKey) {
+                $rawVal = $extracted[$structKey] ?? '';
+                if (is_array($rawVal)) {
+                    $rawVal = implode("\n", array_filter(array_map('strval', $rawVal)));
+                }
+                $val = trim((string) $rawVal);
+                $existingVal = trim((string) ($structured[$structKey] ?? ''));
+                if ($val !== '' && ($existingVal === '' || $existingVal === '-' || str_starts_with($existingVal, '[Belum terisi'))) {
+                    $structured[$structKey] = $val;
+                    $structuredChanged = true;
+                }
+            }
+        }
+
+        if ($structuredChanged) {
+            $detailUpdates['morning_report_structured_json'] = $structured;
+        }
+
+        if ($detailUpdates !== []) {
+            $detail->update($detailUpdates);
+        }
+
+        return $anyExtracted;
+    }
+
+    protected function soapOcrInstruction(): string
+    {
+        return <<<'PROMPT'
+Ekstrak formulir SOAP atau catatan Anamnesis IPD medis dari dokumen/screenshot berikut dan kembalikan HANYA JSON valid tanpa teks tambahan dengan key berikut (isi "" jika tidak tercantum atau masih XXX, jangan mengarang; jika ada daftar checklist pemeriksaan fisik dengan tanda centang kuning/hijau ✓, utamakan item yang dicentang dan catatan tambahan di bawahnya; rapikan pemeriksaan fisik regional sesuai format standar: `exam_head_neck` memakai `A/I/C/D`, `Pembesaran kelenjar tiroid D/S`, `Deviasi trakea`; `exam_thorax` memakai `Cor:` (I, P, P, A) dan `Pulmo:` (I, P, P, A); `exam_abdomen` memakai urutan I, A, P, P; `exam_extremities` memisahkan Turgor kulit, Ekstremitas atas, dan Ekstremitas bawah; rapikan singkatan seperlunya tanpa mengubah angka atau fakta klinis):
 {
   "patient_name": "", "medical_record_number": "", "gender": "L atau P", "age": "",
   "address": "", "religion": "", "education_level": "", "occupation": "",
   "exam_date": "YYYY-MM-DD", "department": "",
+  "anamnesis_type": "Autoanamnesis atau Alloanamnesis",
   "chief_complaint": "", "complaint_onset": "", "complaint_location": "",
   "complaint_quality": "", "complaint_quantity": "", "complaint_chronology": "",
   "aggravating_factors": "", "relieving_factors": "", "associated_symptoms": "",
@@ -735,13 +1099,70 @@ Ekstrak formulir SOAP atau catatan Anamnesis IPD medis dari dokumen/screenshot b
   "general_condition": "", "gcs": "", "blood_pressure": "", "heart_rate": "",
   "temperature": "", "respiratory_rate": "", "oxygen_saturation": "",
   "physical_examination": "", "exam_head_neck": "", "exam_thorax": "", "exam_abdomen": "",
-  "exam_extremities": "", "supporting_examination": "", "lab_blood": "", "lab_urine": "",
-  "ekg_findings": "", "cxr_findings": "", "diagnosis": "", "secondary_diagnoses": "",
-  "complication_diagnoses": "", "differential_diagnosis": "", "medical_problems": "",
+  "exam_extremities": "", "supporting_examination": "",
+  "lab_blood": "", "lab_chemistry_summary": "", "lab_blood_impression": "",
+  "lab_urine": "", "lab_urine_impression": "",
+  "ekg_findings": "", "cxr_findings": "",
+  "diagnosis": "", "secondary_diagnoses": "", "complication_diagnoses": "",
+  "differential_diagnosis": "", "medical_problems": "",
+  "temporary_problem_list": "", "permanent_problem_list": "",
   "diagnostic_plan": "", "therapy": "", "medication_plan": "", "monitoring_plan": "",
   "education": "", "follow_up_plan": ""
 }
 PROMPT;
+    }
+
+    protected function examImageInstruction(string $examType): string
+    {
+        return match ($examType) {
+            'lab_blood' => <<<'PROMPT'
+Baca gambar hasil pemeriksaan Laboratorium Darah berikut (tabel PARAM | NORMAL | HASIL | KET, di mana hasil tinggi ditandai warna merah / H / HH dan hasil rendah ditandai warna biru / L / LL).
+Ekstrak HANYA parameter yang tidak normal (merah = H/HH, biru = L/LL) ke format ringkas baris per parameter seperti:
+Hematokrit 32.1 (L)
+Neutrofil 43.9 (L)
+
+Pisahkan ke dalam:
+- "lab_blood": daftar parameter abnormal bagian [HEMATOLOGI] / Darah Lengkap (satu parameter per baris, tanpa bullet berlebih)
+- "lab_chemistry_summary": daftar parameter abnormal bagian [KIMIA DARAH] termasuk BGA/GDA/Elektrolit (satu parameter per baris, misalnya: Glukosa Darah Acak 435 (H))
+- "lab_blood_impression": kesan klinis singkat tanpa mengarang angka; jika terdapat temuan [HEMATOLOGI] sekaligus [KIMIA DARAH] (misalnya BGA/elektrolit/GDA), pisahkan menjadi 2 kalimat jelas (kalimat 1 untuk kesan Hematologi, kalimat 2 untuk kesan Kimia Darah).
+Kembalikan HANYA JSON valid:
+{
+  "lab_blood": "...",
+  "lab_chemistry_summary": "...",
+  "lab_blood_impression": "..."
+}
+PROMPT,
+            'lab_urine' => <<<'PROMPT'
+Baca gambar hasil pemeriksaan Laboratorium Urinalisa berikut. Ekstrak parameter abnormal/penting beserta nilai dan flag (L/H/*) serta susun kesan klinis singkat dengan bahasa medis Indonesia yang profesional tanpa mengarang angka. Kembalikan HANYA JSON valid:
+{
+  "lab_urine": "Daftar poin Urinalisa penting/abnormal (contoh: - Leukosit 3+ / 8576.2 (H)\\n- Glukosa 4+\\n- Bakteri 51674.6 (H))",
+  "lab_urine_impression": "Kesan klinis singkat hasil urinalisa"
+}
+PROMPT,
+            'ekg' => <<<'PROMPT'
+Baca gambar EKG berikut dan susun interpretasi EKG yang sistematis dalam bahasa medis Indonesia profesional tanpa mengarang temuan yang tidak tampak. Kembalikan HANYA JSON valid:
+{
+  "ekg_findings": "Poin interpretasi EKG (Heart Rate, Rhythm, Axis, Gelombang P, Interval PR, Durasi QRS, QTc, Gelombang Q, ST-T)"
+}
+PROMPT,
+            'cxr' => <<<'PROMPT'
+Baca gambar Foto Toraks (CXR) berikut dan susun interpretasi sistematis dalam bahasa medis Indonesia profesional tanpa mengarang temuan yang tidak tampak. Kembalikan HANYA JSON valid:
+{
+  "cxr_findings": "Poin interpretasi CXR (Airway, Bone, Cor, Diaphragm, Pulmo, Edge of Lung, dan Kesan)"
+}
+PROMPT,
+            default => '',
+        };
+    }
+
+    protected function extractViaAntigravity(
+        string $model,
+        string $absolutePath,
+        bool $isPdf,
+        string $pdfText,
+        ?string $customInstruction = null
+    ): array {
+        $instruction = $customInstruction ?: $this->soapOcrInstruction();
 
         $timeout = (int) config('ai_soap.ocr.timeout', 120);
 
@@ -775,39 +1196,10 @@ PROMPT;
         string $absolutePath,
         string $mimeType,
         bool $isPdf,
-        string $pdfText
+        string $pdfText,
+        ?string $customInstruction = null
     ): array {
-        $instruction = <<<'PROMPT'
-Ekstrak formulir SOAP medis dari dokumen berikut dan kembalikan HANYA JSON valid dengan key persis berikut (isi string kosong "" jika tidak tertulis pada dokumen, jangan mengarang data):
-{
-  "patient_name": "",
-  "medical_record_number": "",
-  "gender": "L atau P",
-  "age": "",
-  "exam_date": "YYYY-MM-DD jika ada",
-  "department": "",
-  "chief_complaint": "",
-  "history_of_present_illness": "",
-  "past_medical_history": "",
-  "medication_history": "",
-  "allergy_history": "",
-  "blood_pressure": "",
-  "heart_rate": "",
-  "temperature": "",
-  "respiratory_rate": "",
-  "oxygen_saturation": "",
-  "physical_examination": "",
-  "supporting_examination": "",
-  "diagnosis": "",
-  "differential_diagnosis": "",
-  "medical_problems": "",
-  "diagnostic_plan": "",
-  "therapy": "",
-  "medication_plan": "",
-  "education": "",
-  "follow_up_plan": ""
-}
-PROMPT;
+        $instruction = $customInstruction ?: $this->soapOcrInstruction();
 
         $timeout = (int) config('ai_soap.ocr.timeout', 60);
 
@@ -837,9 +1229,7 @@ PROMPT;
                 : 'gemini-3.5-flash-lite';
 
             $base64 = base64_encode((string) file_get_contents($absolutePath));
-            $geminiUrl = $endpoint !== '' && str_contains($endpoint, 'generativelanguage')
-                ? $endpoint
-                : "https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent";
+            $hasCustomUrl = $endpoint !== '' && str_contains($endpoint, 'generativelanguage');
 
             $parts = [['text' => $instruction]];
             if ($isPdf && $pdfText !== '') {
@@ -853,21 +1243,51 @@ PROMPT;
                 ];
             }
 
-            $request = Http::timeout($timeout);
-            if (! str_contains($geminiUrl, 'key=')) {
-                $request = $request->withHeaders(['x-goog-api-key' => $apiKey]);
+            $candidateModels = $hasCustomUrl
+                ? [$geminiModel]
+                : array_values(array_unique([$geminiModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']));
+
+            $response = null;
+            foreach ($candidateModels as $modelIndex => $candidateModel) {
+                $geminiUrl = $hasCustomUrl
+                    ? $endpoint
+                    : "https://generativelanguage.googleapis.com/v1beta/models/{$candidateModel}:generateContent";
+
+                $maxAttempts = $modelIndex === 0 ? 2 : 1;
+                for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+                    $request = Http::timeout($timeout);
+                    if (! str_contains($geminiUrl, 'key=')) {
+                        $request = $request->withHeaders(['x-goog-api-key' => $apiKey]);
+                    }
+
+                    $response = $request->post($geminiUrl, [
+                        'contents' => [['parts' => $parts]],
+                        'generationConfig' => [
+                            'temperature' => 0.1,
+                            'responseMimeType' => 'application/json',
+                        ],
+                    ]);
+
+                    if ($response->successful()) {
+                        break 2;
+                    }
+
+                    if (! in_array($response->status(), [429, 500, 503], true)) {
+                        break;
+                    }
+
+                    if ($attempt < $maxAttempts) {
+                        usleep(600000);
+                    }
+                }
+
+                if ($response && ! in_array($response->status(), [404, 429, 500, 503], true)) {
+                    break;
+                }
             }
 
-            $response = $request->post($geminiUrl, [
-                'contents' => [['parts' => $parts]],
-                'generationConfig' => [
-                    'temperature' => 0.1,
-                    'responseMimeType' => 'application/json',
-                ],
-            ]);
-
-            if (! $response->successful()) {
-                throw new \RuntimeException('Gemini Vision API error: HTTP '.$response->status().' - '.$response->body());
+            if (! $response || ! $response->successful()) {
+                throw new \RuntimeException('Gemini Vision API error: HTTP '.($response?->status() ?? 0).' - '.($response?->body() ?? 'No response'));
             }
 
             $content = (string) data_get($response->json(), 'candidates.0.content.parts.0.text', '');
@@ -980,6 +1400,14 @@ PROMPT;
 
         $decoded = json_decode($cleaned, true);
         if (is_array($decoded)) {
+            foreach ($decoded as $k => $v) {
+                if (is_array($v)) {
+                    $decoded[$k] = implode("\n", array_filter(array_map(
+                        static fn ($item): string => is_scalar($item) ? trim((string) $item) : '',
+                        $v
+                    )));
+                }
+            }
             if (empty($decoded['history_of_present_illness'] ?? null)) {
                 $composedHpi = $this->composeHistoryOfPresentIllness($decoded);
                 if ($composedHpi !== '') {

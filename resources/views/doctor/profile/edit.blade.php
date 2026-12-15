@@ -53,22 +53,48 @@
         </x-card>
 
         <x-card title="Ubah Kata Sandi">
-            <form method="POST" action="{{ route('doctor.profile.password') }}" class="space-y-4">
+            <form method="POST" action="{{ route('doctor.profile.password') }}" class="space-y-4" x-data="{ password: '', passwordConfirmation: '', showCurrent: false, showPassword: false, showConfirmation: false }">
                 @csrf
                 @method('PUT')
                 <div>
                     <label class="saas-label">Kata Sandi Saat Ini *</label>
-                    <input type="password" name="current_password" required class="saas-input">
+                    <div class="relative">
+                        <input :type="showCurrent ? 'text' : 'password'" name="current_password" autocomplete="current-password" required class="saas-input pr-24 @error('current_password') border-rose-400 @enderror">
+                        <button type="button" @click="showCurrent = !showCurrent"
+                                class="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-[6px] transition-colors">
+                            <span x-text="showCurrent ? 'Sembunyikan' : 'Lihat'"></span>
+                        </button>
+                    </div>
+                    @error('current_password')
+                        <p class="mt-1 text-xs text-rose-600">{{ $message }}</p>
+                    @enderror
                 </div>
                 <div>
                     <label class="saas-label">Kata Sandi Baru *</label>
-                    <input type="password" name="password" required minlength="8" class="saas-input">
+                    <div class="relative">
+                        <input :type="showPassword ? 'text' : 'password'" name="password" x-model="password" autocomplete="new-password" required minlength="8" class="saas-input pr-24 @error('password') border-rose-400 @enderror">
+                        <button type="button" @click="showPassword = !showPassword"
+                                class="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-[6px] transition-colors">
+                            <span x-text="showPassword ? 'Sembunyikan' : 'Lihat'"></span>
+                        </button>
+                    </div>
+                    @error('password')
+                        <p class="mt-1 text-xs text-rose-600">{{ $message }}</p>
+                    @enderror
                 </div>
                 <div>
                     <label class="saas-label">Konfirmasi Kata Sandi Baru *</label>
-                    <input type="password" name="password_confirmation" required minlength="8" class="saas-input">
+                    <div class="relative">
+                        <input :type="showConfirmation ? 'text' : 'password'" name="password_confirmation" x-model="passwordConfirmation" autocomplete="new-password" required minlength="8" class="saas-input pr-24" :class="passwordConfirmation.length > 0 && password !== passwordConfirmation ? 'border-rose-400' : ''">
+                        <button type="button" @click="showConfirmation = !showConfirmation"
+                                class="absolute right-2 top-1/2 -translate-y-1/2 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-[6px] transition-colors">
+                            <span x-text="showConfirmation ? 'Sembunyikan' : 'Lihat'"></span>
+                        </button>
+                    </div>
+                    <p x-cloak x-show="passwordConfirmation.length > 0 && password !== passwordConfirmation" class="mt-1 text-xs text-rose-600">Konfirmasi kata sandi belum cocok.</p>
+                    <p x-cloak x-show="passwordConfirmation.length > 0 && password === passwordConfirmation" class="mt-1 text-xs text-emerald-600">Konfirmasi kata sandi cocok.</p>
                 </div>
-                <button type="submit" class="btn-primary w-full">Perbarui Kata Sandi</button>
+                <button type="submit" class="btn-primary w-full" :disabled="passwordConfirmation.length > 0 && password !== passwordConfirmation">Perbarui Kata Sandi</button>
             </form>
         </x-card>
     </div>

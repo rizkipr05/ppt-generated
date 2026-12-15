@@ -54,14 +54,40 @@ class AiSoapService
             }
 
             return DB::transaction(function () use ($soapRecord, $detail, $actor, $result, $payload, $isRegenerate, $fallbackNotice): SoapRecord {
-                $detail->update([
+                $mergedStructured = $this->mergeWithExistingStructured(
+                    $detail->morning_report_structured_json,
+                    $result['morning_report_structured'] ?? null
+                );
+
+                $detailUpdate = [
                     'ai_subjective' => $result['subjective'],
                     'ai_objective' => $result['objective'],
                     'ai_assessment' => $result['assessment'],
                     'ai_planning' => $result['planning'],
                     'missing_info_notes' => $result['missing_fields'],
-                    'morning_report_structured_json' => $result['morning_report_structured'] ?? null,
-                ]);
+                    'morning_report_structured_json' => $mergedStructured,
+                ];
+
+                $flatBackfill = $this->extractFlatAssessmentPlanning($mergedStructured ?? []);
+                foreach ([
+                    'temporary_problem_list',
+                    'permanent_problem_list',
+                    'diagnosis',
+                    'diagnostic_plan',
+                    'therapy',
+                    'monitoring_plan',
+                    'education',
+                    'medication_plan',
+                    'differential_diagnosis',
+                    'secondary_diagnoses',
+                    'complication_diagnoses',
+                ] as $field) {
+                    if (trim((string) $detail->{$field}) === '' && trim((string) ($flatBackfill[$field] ?? '')) !== '') {
+                        $detailUpdate[$field] = $flatBackfill[$field];
+                    }
+                }
+
+                $detail->update($detailUpdate);
 
                 $soapRecord->update([
                     'status' => SoapRecord::STATUS_WAITING_REVIEW,
@@ -166,16 +192,199 @@ class AiSoapService
     {
         @set_time_limit(180);
         $startedAt = microtime(true);
+        $systemPrompt = $customPrompt ?: (string) $this->settings->get('ai_system_prompt', config('ai_soap.ai.system_prompt'));
+        if (! str_contains($systemPrompt, 'dx_primary')) {
+            $systemPrompt .= "\n\nTAMBAHAN WAJIB: Sertakan objek \"morning_report_structured\" berisi: \"hpi\" (narasi Riwayat Penyakit Sekarang Slide 2 dalam bahasa medis Indonesia yang rapi dan profesional), \"temporary_problem_list\" (daftar masalah sementara bernomor 1. ..., 2. ... dari keluhan, TTV/PF abnormal, dan temuan lab yang tercatat), \"permanent_problem_list\" (tulis tiap judul masalah/diagnosis pada baris tanpa bullet lalu sub-poin pendukung singkat berawalan '- ' di bawahnya, misal: DM hiperglikemi\\n- Penurunan BB\\n- GDS > 600, dari fakta klinis & lab pasien tanpa mengarang data), \"dx_primary\" (objek {\"name\",\"pdx\",\"ptx\",\"pmx\",\"education\"} berbasis temuan Pasien, S, O, serta Lab/EKG/CXR), \"dx_secondary_1\", \"dx_secondary_2\", \"dx_secondary_3\", \"dx_complication\" (masing-masing objek {\"name\",\"pdx\",\"ptx\",\"pmx\",\"education\"} atau string kosong jika tidak ada temuan pendukung), \"differential_diagnosis\", dan \"medication_plan\".";
+        }
+
+        $userMessage = "Berikut data klinis pasien (gunakan HANYA fakta di bawah ini):\n"
+            .json_encode($clinicalData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+
+        $completion = $this->invokeProviderCompletion($systemPrompt, $userMessage, $overrides);
+        if ($completion === null) {
+            $fallback = $this->generateDeterministicFallback($clinicalData);
+            $fallback['duration_ms'] = (int) round((microtime(true) - $startedAt) * 1000);
+
+            return $fallback;
+        }
+
+        $parsed = $this->parseAiResponse($completion['raw_content'], $clinicalData);
+        $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
+
+        return [
+            'status' => 'success',
+            'provider' => $completion['provider'],
+            'model' => $completion['model'],
+            'endpoint' => $completion['endpoint'],
+            'subjective' => $parsed['subjective'],
+            'objective' => $parsed['objective'],
+            'assessment' => $parsed['assessment'],
+            'planning' => $parsed['planning'],
+            'morning_report_narrative' => $parsed['morning_report_narrative'],
+            'missing_fields' => $parsed['missing_fields'],
+            'morning_report_structured' => $parsed['morning_report_structured'],
+            'raw_response' => $completion['raw_content'],
+            'prompt_tokens' => $completion['prompt_tokens'],
+            'completion_tokens' => $completion['completion_tokens'],
+            'duration_ms' => $durationMs,
+        ];
+    }
+
+    /**
+     * Parse & polish raw notes (including short free-form notes) into professional Indonesian medical fields
+     * matching the Morning Report PPT template, combined with any AI-extracted exam image findings.
+     *
+     * @return array{mode: string, fields: array<string, string>}
+     */
+    public function parseAndPolishRawNotes(
+        string $rawNotes,
+        array $deterministicFields = [],
+        array $extractedExamFields = []
+    ): array {
+        $baseFields = $deterministicFields;
+        foreach ($extractedExamFields as $k => $v) {
+            $clean = trim((string) $v);
+            if ($clean !== '') {
+                $baseFields[$k] = $clean;
+            }
+        }
+
+        $fallbackEnabled = (bool) $this->settings->get('ai_fallback_enabled', config('ai_soap.ai.fallback_enabled', true));
+
+        $systemPrompt = <<<'PROMPT'
+Anda adalah asisten dokumentasi medis profesional untuk penyusunan Morning Report rumah sakit di Indonesia.
+Tugas Anda: membaca catatan anamnesis/SOAP dalam format APAPUN (catatan bernomor, chat WhatsApp, Apple Notes, atau frasa singkat bebas seperti "nama rizki umur 19 keluhan mual riwayat maag") serta temuan foto pemeriksaan penunjang (jika ada), lalu mengubahnya menjadi field formulir SOAP yang rapi dengan kalimat medis Indonesia baku dan profesional sesuai template Morning Report PPT.
+
+ATURAN WAJIB:
+1. Jika input singkat/informal (mis. "keluhan mual", "riwayat maag", "alergi tidak ada", "gabisa jalan", "bak malam 3-4x"), rapikan menjadi kalimat medis profesional yang mengalir (mis. chief_complaint: "Mual", history_of_present_illness: "Pasien datang dengan keluhan utama mual...", past_medical_history: "Riwayat gastritis / maag", allergy_history: "Riwayat alergi obat dan makanan disangkal.").
+2. JANGAN PERNAH mengarang angka tanda vital, hasil laboratorium, radiologi, atau penyakit yang tidak ada dalam catatan/temuan penunjang.
+3. Jika nama pasien atau No. RM masih berupa placeholder "XXX" / "XXXXXX", biarkan kosong "".
+4. Untuk pemeriksaan fisik regional, jika pemeriksaan pada regio tersebut tercatat dalam catatan, WAJIB susun mengikuti template standar Morning Report berikut (HANYA isi berdasarkan fakta catatan tanpa mengarang temuan):
+   - `exam_head_neck`:
+     - A/I/C/D : +/-/-/- (Anemis/Ikterus/Cyanosis/Dyspnea sesuai temuan)
+     - Pembesaran kelenjar tiroid D/S: -/-
+     - Deviasi trakea : -
+     (tambahkan baris temuan lain jika tercatat, mis. Faring hiperemi (+), Mukosa bibir kering (+))
+   - `exam_thorax`: wajib pisah `Cor:` dan `Pulmo:`, masing-masing berurutan I (Inspeksi), P (Palpasi), P (Perkusi), A (Auskultasi):
+     Cor:
+     - I : ...
+     - P : ...
+     - P : ...
+     - A : ...
+     Pulmo:
+     - I : ...
+     - P : ...
+     - P : ...
+     - A : ...
+   - `exam_abdomen`: wajib berurutan I (Inspeksi), A (Auskultasi), P (Perkusi), P (Palpasi):
+     - I : ...
+     - A : ...
+     - P : ...
+     - P : ...
+   - `exam_extremities`: pisahkan tiap baris (`- Turgor kulit ...`, `- Ekstremitas atas: ...`, `- Ekstremitas bawah: ...`).
+5. Susun juga kolom Assessment & Planning (`temporary_problem_list`, `permanent_problem_list`, `diagnosis`, `diagnostic_plan`, `therapy`, `monitoring_plan`, `education`, `medication_plan`, `secondary_diagnoses`, `complication_diagnoses`, `differential_diagnosis`, serta `dx_secondary_1_name`..`dx_complication_education` jika ada) secara klinis yang masuk akal dan HANYA berdasar fakta catatan + hasil pemeriksaan penunjang yang ada.
+6. Kembalikan HANYA JSON valid berisi key berikut (isi "" jika tidak relevan/tidak tercatat):
+{
+  "patient_name": "", "medical_record_number": "", "gender": "L atau P atau ''", "age": "",
+  "address": "", "religion": "", "education_level": "", "occupation": "",
+  "exam_date": "", "department": "", "anamnesis_type": "",
+  "chief_complaint": "", "complaint_onset": "", "complaint_location": "",
+  "complaint_quality": "", "complaint_quantity": "", "complaint_chronology": "",
+  "aggravating_factors": "", "relieving_factors": "", "associated_symptoms": "",
+  "history_of_present_illness": "", "past_medical_history": "", "hospitalization_history": "",
+  "family_history": "", "medication_history": "", "allergy_history": "", "social_history": "",
+  "general_condition": "", "gcs": "", "blood_pressure": "", "heart_rate": "",
+  "temperature": "", "respiratory_rate": "", "oxygen_saturation": "",
+  "physical_examination": "", "exam_head_neck": "", "exam_thorax": "", "exam_abdomen": "", "exam_extremities": "",
+  "temporary_problem_list": "", "permanent_problem_list": "",
+  "diagnosis": "", "diagnostic_plan": "", "therapy": "", "monitoring_plan": "", "education": "",
+  "medication_plan": "", "secondary_diagnoses": "", "complication_diagnoses": "", "differential_diagnosis": "",
+  "dx_secondary_1_name": "", "dx_secondary_1_pdx": "", "dx_secondary_1_ptx": "", "dx_secondary_1_pmx": "", "dx_secondary_1_education": "",
+  "dx_secondary_2_name": "", "dx_secondary_2_pdx": "", "dx_secondary_2_ptx": "", "dx_secondary_2_pmx": "", "dx_secondary_2_education": "",
+  "dx_secondary_3_name": "", "dx_secondary_3_pdx": "", "dx_secondary_3_ptx": "", "dx_secondary_3_pmx": "", "dx_secondary_3_education": "",
+  "dx_complication_name": "", "dx_complication_pdx": "", "dx_complication_ptx": "", "dx_complication_pmx": "", "dx_complication_education": ""
+}
+PROMPT;
+
+        $userMessage = "Catatan Mentah:\n{$rawNotes}\n\n"
+            ."Hasil Pra-Ekstraksi Deterministik:\n".json_encode($deterministicFields, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)."\n\n"
+            ."Hasil Pembacaan Foto Pemeriksaan Penunjang (jika ada):\n".json_encode($extractedExamFields, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+
+        try {
+            $completion = $this->invokeProviderCompletion($systemPrompt, $userMessage);
+        } catch (Throwable $e) {
+            if (! $fallbackEnabled) {
+                throw $e;
+            }
+
+            return [
+                'mode' => 'fallback',
+                'fields' => $baseFields,
+            ];
+        }
+
+        if ($completion === null) {
+            return [
+                'mode' => 'fallback',
+                'fields' => $baseFields,
+            ];
+        }
+
+        $cleaned = trim($completion['raw_content']);
+        if (preg_match('/```(?:json)?\s*(\{.*\})\s*```/s', $cleaned, $m)) {
+            $cleaned = $m[1];
+        }
+
+        $decoded = json_decode($cleaned, true);
+        if (! is_array($decoded)) {
+            return [
+                'mode' => 'fallback',
+                'fields' => $baseFields,
+            ];
+        }
+
+        $merged = $baseFields;
+        foreach ($decoded as $key => $val) {
+            if (! is_string($key)) {
+                continue;
+            }
+            $flat = $this->flattenAiText($val);
+            if ($flat === '' || $flat === '-' || str_starts_with($flat, '[Belum terisi')) {
+                continue;
+            }
+            if (in_array($key, ['patient_name', 'medical_record_number'], true) && preg_match('/^x+$/i', $flat)) {
+                continue;
+            }
+            $merged[$key] = $flat;
+        }
+
+        foreach ($extractedExamFields as $k => $v) {
+            $clean = trim((string) $v);
+            if ($clean !== '') {
+                $merged[$k] = $clean;
+            }
+        }
+
+        return [
+            'mode' => 'ai',
+            'fields' => $merged,
+        ];
+    }
+
+    /**
+     * Invoke the configured LLM provider and return raw completion metadata, or null when unconfigured & fallback is enabled.
+     *
+     * @return array{raw_content: string, provider: string, model: string, endpoint: string, prompt_tokens: mixed, completion_tokens: mixed}|null
+     */
+    protected function invokeProviderCompletion(string $systemPrompt, string $userMessage, array $overrides = []): ?array
+    {
+        @set_time_limit(180);
         $provider = (string) ($overrides['provider'] ?? $this->settings->get('ai_provider', config('ai_soap.ai.provider', 'antigravity')));
         $model = (string) ($overrides['model'] ?? $this->settings->get('ai_model', config('ai_soap.ai.model', 'default')));
         $endpoint = (string) ($overrides['endpoint'] ?? $this->settings->get('ai_endpoint', config('ai_soap.ai.endpoint', 'https://api.openai.com/v1/chat/completions')));
         $apiKey = (string) ($overrides['api_key'] ?? $this->settings->resolveSecret('ai_api_key', 'ai_soap.ai.api_key'));
-        $systemPrompt = $customPrompt ?: (string) $this->settings->get('ai_system_prompt', config('ai_soap.ai.system_prompt'));
         $fallbackEnabled = (bool) $this->settings->get('ai_fallback_enabled', config('ai_soap.ai.fallback_enabled', true));
         $timeout = (int) config('ai_soap.ai.timeout', 120);
-
-        $userMessage = "Berikut data klinis pasien (gunakan HANYA fakta di bawah ini):\n"
-            .json_encode($clinicalData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
 
         $rawContent = '';
         $promptTokens = null;
@@ -186,10 +395,8 @@ class AiSoapService
                 if (! $fallbackEnabled) {
                     throw new \RuntimeException('Antigravity CLI (agy) tidak ditemukan dan mode fallback dinonaktifkan.');
                 }
-                $fallback = $this->generateDeterministicFallback($clinicalData);
-                $fallback['duration_ms'] = (int) round((microtime(true) - $startedAt) * 1000);
 
-                return $fallback;
+                return null;
             }
 
             $fullPrompt = $systemPrompt."\n\n".$userMessage;
@@ -201,48 +408,62 @@ class AiSoapService
                 throw new \RuntimeException('API Key AI belum dikonfigurasi dan mode fallback dinonaktifkan.');
             }
 
-            $fallback = $this->generateDeterministicFallback($clinicalData);
-            $fallback['duration_ms'] = (int) round((microtime(true) - $startedAt) * 1000);
-
-            return $fallback;
+            return null;
         } elseif ($provider === 'gemini') {
             $geminiModel = $model !== '' && strtolower($model) !== 'default'
                 ? $model
                 : 'gemini-3.5-flash-lite';
-            $model = $geminiModel;
-
-            $geminiUrl = $endpoint !== '' && str_contains($endpoint, 'generativelanguage')
-                ? $endpoint
-                : "https://generativelanguage.googleapis.com/v1beta/models/{$geminiModel}:generateContent";
-
-            $endpoint = preg_replace('/([?&])key=[^&]+(&?)/', '$1', $geminiUrl) ?: $geminiUrl;
-            $endpoint = rtrim($endpoint, '?&');
-
-            $request = Http::timeout($timeout);
-            if (! str_contains($geminiUrl, 'key=')) {
-                $request = $request->withHeaders(['x-goog-api-key' => $apiKey]);
-            }
+            $hasCustomUrl = $endpoint !== '' && str_contains($endpoint, 'generativelanguage');
+            $candidateModels = $hasCustomUrl
+                ? [$geminiModel]
+                : array_values(array_unique([$geminiModel, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']));
 
             $response = null;
-            for ($attempt = 1; $attempt <= 2; $attempt++) {
-                $response = $request->post($geminiUrl, [
-                    'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
-                    'contents' => [['parts' => [['text' => $userMessage]]]],
-                    'generationConfig' => [
-                        'temperature' => 0.15,
-                        'responseMimeType' => 'application/json',
-                    ],
-                ]);
+            foreach ($candidateModels as $modelIndex => $candidateModel) {
+                $geminiUrl = $hasCustomUrl
+                    ? $endpoint
+                    : "https://generativelanguage.googleapis.com/v1beta/models/{$candidateModel}:generateContent";
 
-                if ($response->successful() || ! in_array($response->status(), [429, 503], true) || $attempt === 2) {
-                    break;
+                $model = $candidateModel;
+                $cleanEndpoint = preg_replace('/([?&])key=[^&]+(&?)/', '$1', $geminiUrl) ?: $geminiUrl;
+                $endpoint = rtrim($cleanEndpoint, '?&');
+
+                $maxAttempts = $modelIndex === 0 ? 2 : 1;
+                for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+                    $request = Http::timeout($timeout);
+                    if (! str_contains($geminiUrl, 'key=')) {
+                        $request = $request->withHeaders(['x-goog-api-key' => $apiKey]);
+                    }
+
+                    $response = $request->post($geminiUrl, [
+                        'systemInstruction' => ['parts' => [['text' => $systemPrompt]]],
+                        'contents' => [['parts' => [['text' => $userMessage]]]],
+                        'generationConfig' => [
+                            'temperature' => 0.15,
+                            'responseMimeType' => 'application/json',
+                        ],
+                    ]);
+
+                    if ($response->successful()) {
+                        break 2;
+                    }
+
+                    if (! in_array($response->status(), [429, 500, 503], true)) {
+                        break;
+                    }
+
+                    if ($attempt < $maxAttempts) {
+                        usleep(400000);
+                    }
                 }
 
-                usleep(400000);
+                if ($response && ! in_array($response->status(), [404, 429, 500, 503], true)) {
+                    break;
+                }
             }
 
-            if (! $response->successful()) {
-                throw new \RuntimeException($this->formatGeminiErrorMessage($response->status(), $response->body()));
+            if (! $response || ! $response->successful()) {
+                throw new \RuntimeException($this->formatGeminiErrorMessage($response?->status() ?? 503, $response?->body() ?? ''));
             }
 
             $json = $response->json();
@@ -303,25 +524,102 @@ class AiSoapService
             $completionTokens = data_get($json, 'usage.completion_tokens');
         }
 
-        $parsed = $this->parseAiResponse($rawContent, $clinicalData);
-        $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
-
         return [
-            'status' => 'success',
+            'raw_content' => $rawContent,
             'provider' => $provider,
             'model' => $model,
             'endpoint' => $endpoint,
-            'subjective' => $parsed['subjective'],
-            'objective' => $parsed['objective'],
-            'assessment' => $parsed['assessment'],
-            'planning' => $parsed['planning'],
-            'morning_report_narrative' => $parsed['morning_report_narrative'],
-            'missing_fields' => $parsed['missing_fields'],
-            'morning_report_structured' => $parsed['morning_report_structured'],
-            'raw_response' => $rawContent,
             'prompt_tokens' => $promptTokens,
             'completion_tokens' => $completionTokens,
-            'duration_ms' => $durationMs,
+        ];
+    }
+
+    public function generateAssessmentAndPlanning(array $clinicalData): array
+    {
+        $fallbackEnabled = (bool) $this->settings->get('ai_fallback_enabled', config('ai_soap.ai.fallback_enabled', true));
+
+        try {
+            $result = $this->generateFromPayload($clinicalData);
+        } catch (Throwable $aiError) {
+            if (! $fallbackEnabled) {
+                throw $aiError;
+            }
+
+            $result = $this->generateDeterministicFallback($clinicalData);
+            $result['provider'] = 'clinical-formatter-fallback (auto)';
+        }
+
+        $structured = is_array($result['morning_report_structured'] ?? null)
+            ? $result['morning_report_structured']
+            : [];
+
+        $assessmentPlanning = $this->extractFlatAssessmentPlanning($structured);
+
+        return [
+            'status' => $result['status'] ?? 'fallback',
+            'provider' => $result['provider'] ?? 'clinical-formatter-fallback',
+            'model' => $result['model'] ?? 'deterministic-v1',
+            'assessment_planning' => $assessmentPlanning,
+        ];
+    }
+
+    /**
+     * Extract normalized Step 4 Assessment & Planning values from morning_report_structured.
+     *
+     * @return array<string, mixed>
+     */
+    public function extractFlatAssessmentPlanning(array $structured): array
+    {
+        $emptyDx = ['name' => '', 'pdx' => '', 'ptx' => '', 'pmx' => '', 'education' => ''];
+        $normalizeDxSlot = function (mixed $raw) use ($emptyDx): array {
+            if (is_string($raw)) {
+                $clean = trim($raw);
+
+                return $clean !== '' && $clean !== '-' ? array_merge($emptyDx, ['name' => $clean]) : $emptyDx;
+            }
+            if (! is_array($raw)) {
+                return $emptyDx;
+            }
+            $slot = $emptyDx;
+            foreach (['name', 'pdx', 'ptx', 'pmx', 'education'] as $k) {
+                $val = $this->flattenAiText($raw[$k] ?? '');
+                $slot[$k] = ($val === '-' || str_starts_with($val, '[Belum terisi')) ? '' : $val;
+            }
+
+            return $slot;
+        };
+
+        $dxPrimary = $normalizeDxSlot($structured['dx_primary'] ?? null);
+        $dxSec1 = $normalizeDxSlot($structured['dx_secondary_1'] ?? null);
+        $dxSec2 = $normalizeDxSlot($structured['dx_secondary_2'] ?? null);
+        $dxSec3 = $normalizeDxSlot($structured['dx_secondary_3'] ?? null);
+        $dxComp = $normalizeDxSlot($structured['dx_complication'] ?? null);
+
+        $secNames = array_values(array_filter([
+            $dxSec1['name'],
+            $dxSec2['name'],
+            $dxSec3['name'],
+        ], static fn (string $v): bool => $v !== ''));
+
+        $cleanField = fn (string $key): string => $this->flattenAiText($structured[$key] ?? '');
+
+        return [
+            'temporary_problem_list' => $cleanField('temporary_problem_list'),
+            'permanent_problem_list' => $cleanField('permanent_problem_list'),
+            'diagnosis' => $dxPrimary['name'],
+            'diagnostic_plan' => $dxPrimary['pdx'],
+            'therapy' => $dxPrimary['ptx'],
+            'monitoring_plan' => $dxPrimary['pmx'],
+            'education' => $dxPrimary['education'],
+            'medication_plan' => $cleanField('medication_plan'),
+            'secondary_diagnoses' => implode('; ', $secNames),
+            'complication_diagnoses' => $dxComp['name'],
+            'differential_diagnosis' => $cleanField('differential_diagnosis'),
+            'dx_primary' => $dxPrimary,
+            'dx_secondary_1' => $dxSec1,
+            'dx_secondary_2' => $dxSec2,
+            'dx_secondary_3' => $dxSec3,
+            'dx_complication' => $dxComp,
         ];
     }
 
@@ -500,83 +798,302 @@ class AiSoapService
         $o = $data['objective'] ?? [];
         $a = $data['assessment'] ?? [];
         $p = $data['planning'] ?? [];
+        $mr = is_array($data['morning_report_structured'] ?? null) ? $data['morning_report_structured'] : [];
 
-        $secList = array_values(array_filter(array_map(
-            'trim',
-            preg_split('/\r\n|\r|\n|;/', (string) ($a['secondary_diagnoses'] ?? '')) ?: []
-        )));
-        $compList = array_values(array_filter(array_map(
-            'trim',
-            preg_split('/\r\n|\r|\n|;/', (string) ($a['complication_diagnoses'] ?? '')) ?: []
-        )));
+        $inferred = $this->inferClinicalAssessmentAndPlanning($data);
 
-        $pdx = trim((string) ($p['diagnostic_plan'] ?? '')) ?: '-';
-        $ptx = trim(implode("\n", array_filter([
-            $p['therapy'] ?? '',
-            $p['medication_plan'] ?? '',
-        ]))) ?: '-';
-        $pmx = trim((string) ($p['monitoring_plan'] ?? $p['follow_up_plan'] ?? '')) ?: '-';
-        $edu = trim((string) ($p['education'] ?? '')) ?: '-';
+        $tempList = trim((string) ($a['temporary_problem_list'] ?? $a['medical_problems'] ?? ''));
+        if ($tempList === '') {
+            $tempItems = [];
+            $pushTemp = static function (?string $text) use (&$tempItems): void {
+                $clean = trim((string) $text);
+                if ($clean !== '' && $clean !== '-') {
+                    $tempItems[] = $clean;
+                }
+            };
+
+            $pushTemp($s['chief_complaint'] ?? null);
+            foreach (preg_split('/\r\n|\r|\n|;|,/', (string) ($s['associated_symptoms'] ?? '')) ?: [] as $sym) {
+                $pushTemp($sym);
+            }
+            $pushTemp($mr['lab_chemistry_summary'] ?? null);
+            $pushTemp($mr['lab_blood_impression'] ?? ($o['lab_blood'] ?? null));
+            $pushTemp($mr['lab_urine_impression'] ?? ($o['lab_urine'] ?? null));
+            if (filled($o['ekg_findings'] ?? null)) {
+                $pushTemp('Temuan EKG: '.trim((string) $o['ekg_findings']));
+            }
+            if (filled($o['cxr_findings'] ?? null)) {
+                $pushTemp('Temuan CXR: '.trim((string) $o['cxr_findings']));
+            }
+
+            $uniqueTemp = array_values(array_unique($tempItems));
+            if ($uniqueTemp !== []) {
+                $numbered = [];
+                foreach (array_slice($uniqueTemp, 0, 10) as $idx => $item) {
+                    $numbered[] = ($idx + 1).'. '.ucfirst($this->expandClinicalShorthand($item));
+                }
+                $tempList = implode("\n", $numbered);
+            }
+        }
+
+        $permList = trim((string) ($a['permanent_problem_list'] ?? ''));
+        if ($permList === '') {
+            $dxLines = array_values(array_filter(array_map('trim', array_merge(
+                [trim((string) ($a['diagnosis'] ?? ''))],
+                preg_split('/\r\n|\r|\n|;/', (string) ($a['secondary_diagnoses'] ?? '')) ?: [],
+                preg_split('/\r\n|\r|\n|;/', (string) ($a['complication_diagnoses'] ?? '')) ?: [],
+            ))));
+            if ($dxLines !== []) {
+                $permList = implode("\n", array_unique($dxLines));
+            } elseif ($inferred['permanent_problem_list'] !== '') {
+                $permList = $inferred['permanent_problem_list'];
+            } elseif (filled($s['past_medical_history'] ?? null)) {
+                $pmhItems = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n|;|,/', (string) $s['past_medical_history']) ?: [])));
+                $permList = implode("\n", array_map(fn (string $item): string => ucfirst($this->expandClinicalShorthand($item)), $pmhItems));
+            }
+        }
+
+        $manualDx = trim((string) ($a['diagnosis'] ?? ''));
+        $dxPrimary = $manualDx !== ''
+            ? [
+                'name' => $manualDx,
+                'pdx' => trim((string) ($p['diagnostic_plan'] ?? '')) ?: ($inferred['dx_primary']['pdx'] ?? ''),
+                'ptx' => trim((string) ($p['therapy'] ?? '')) ?: ($inferred['dx_primary']['ptx'] ?? ''),
+                'pmx' => trim((string) ($p['monitoring_plan'] ?? '')) ?: ($inferred['dx_primary']['pmx'] ?? ''),
+                'education' => trim((string) ($p['education'] ?? '')) ?: ($inferred['dx_primary']['education'] ?? ''),
+            ]
+            : $inferred['dx_primary'];
 
         return [
-            'lab_blood_summary' => trim((string) ($o['lab_blood'] ?? '')) ?: '-',
-            'lab_chemistry_summary' => '-',
-            'lab_blood_impression' => trim((string) ($o['supporting_examination'] ?? '')) ?: '-',
-            'lab_urine_summary' => trim((string) ($o['lab_urine'] ?? '')) ?: '-',
-            'lab_urine_impression' => '-',
-            'ekg_findings' => trim((string) ($o['ekg_findings'] ?? '')) ?: '-',
-            'cxr_findings' => trim((string) ($o['cxr_findings'] ?? '')) ?: '-',
-            'problem_id_subjective_1' => 'KU: '.(($s['chief_complaint'] ?? '') ?: '-')."\nRPS:\n".(($s['history_of_present_illness'] ?? '') ?: '-'),
-            'problem_id_objective_1' => 'KU: '.(($o['general_condition'] ?? '') ?: '-')."\nGCS: ".(($o['gcs'] ?? '') ?: '-')."\nTTV: {$vitalsLine}",
-            'temporary_problem_list' => trim((string) ($a['temporary_problem_list'] ?? $a['medical_problems'] ?? '')) ?: '-',
-            'permanent_problem_list' => trim((string) ($a['permanent_problem_list'] ?? $a['diagnosis'] ?? '')) ?: '-',
-            'problem_id_subjective_2' => 'RPD: '.(($s['past_medical_history'] ?? '') ?: '-')
-                .(filled($s['hospitalization_history'] ?? null) ? "\nRiwayat MRS: ".trim((string) $s['hospitalization_history']) : '')
-                ."\nRPK: ".(($s['family_history'] ?? '') ?: '-')
-                ."\nRPO: ".(($s['medication_history'] ?? '') ?: '-')
-                ."\nR. Alergi: ".(($s['allergy_history'] ?? '') ?: '-')
-                ."\nR. Sosial: ".(($s['social_history'] ?? '') ?: '-'),
-            'problem_id_objective_2' => 'Lab Darah: '.($o['lab_blood'] ?? '-')
-                ."\nLab Urine: ".($o['lab_urine'] ?? '-')
-                ."\nCXR: ".($o['cxr_findings'] ?? '-'),
-            'temporary_problem_list_2' => '',
-            'permanent_problem_list_2' => '',
-            'dx_primary' => [
-                'name' => trim((string) ($a['diagnosis'] ?? '')) ?: '-',
-                'pdx' => $pdx,
-                'ptx' => $ptx,
-                'pmx' => $pmx,
-                'education' => $edu,
-            ],
-            'dx_secondary_1' => [
-                'name' => $secList[0] ?? '-',
-                'pdx' => isset($secList[0]) ? $pdx : '-',
-                'ptx' => isset($secList[0]) ? $ptx : '-',
-                'pmx' => isset($secList[0]) ? $pmx : '-',
-                'education' => isset($secList[0]) ? $edu : '-',
-            ],
-            'dx_secondary_2' => [
-                'name' => $secList[1] ?? '-',
-                'pdx' => '-',
-                'ptx' => '-',
-                'pmx' => '-',
-                'education' => '-',
-            ],
-            'dx_secondary_3' => [
-                'name' => $secList[2] ?? '-',
-                'pdx' => '-',
-                'ptx' => '-',
-                'pmx' => '-',
-                'education' => '-',
-            ],
-            'dx_complication' => [
-                'name' => $compList[0] ?? '-',
-                'pdx' => isset($compList[0]) ? $pdx : '-',
-                'ptx' => isset($compList[0]) ? $ptx : '-',
-                'pmx' => isset($compList[0]) ? $pmx : '-',
-                'education' => isset($compList[0]) ? $edu : '-',
-            ],
+            'hpi' => $this->expandClinicalShorthand($s['history_of_present_illness'] ?? ''),
+            'temporary_problem_list' => $tempList,
+            'permanent_problem_list' => $permList,
+            'dx_primary' => $dxPrimary,
+            'dx_secondary_1' => $inferred['dx_secondary_1'],
+            'dx_secondary_2' => $inferred['dx_secondary_2'],
+            'dx_secondary_3' => $inferred['dx_secondary_3'],
+            'dx_complication' => $inferred['dx_complication'],
+            'differential_diagnosis' => trim((string) ($a['differential_diagnosis'] ?? '')) ?: $inferred['differential_diagnosis'],
+            'medication_plan' => trim((string) ($p['medication_plan'] ?? '')) ?: $inferred['medication_plan'],
         ];
+    }
+
+    /**
+     * Infer clinically grounded Assessment & Planning slots strictly from recorded Steps 1–3 & Lab/Exam data.
+     *
+     * @return array<string, mixed>
+     */
+    protected function inferClinicalAssessmentAndPlanning(array $data): array
+    {
+        $s = $data['subjective'] ?? [];
+        $o = $data['objective'] ?? [];
+        $mr = is_array($data['morning_report_structured'] ?? null) ? $data['morning_report_structured'] : [];
+
+        $emptyDx = ['name' => '', 'pdx' => '', 'ptx' => '', 'pmx' => '', 'education' => ''];
+
+        $clinicalCorpus = mb_strtolower(implode("\n", array_filter([
+            $s['chief_complaint'] ?? null,
+            $s['associated_symptoms'] ?? null,
+            $s['history_of_present_illness'] ?? null,
+            $s['past_medical_history'] ?? null,
+            $o['physical_examination'] ?? null,
+            $o['exam_head_neck'] ?? null,
+            $o['exam_thorax'] ?? null,
+            $o['exam_abdomen'] ?? null,
+            $o['exam_extremities'] ?? null,
+            $o['supporting_examination'] ?? null,
+            $o['lab_blood'] ?? null,
+            $o['lab_urine'] ?? null,
+            $o['ekg_findings'] ?? null,
+            $o['cxr_findings'] ?? null,
+            $mr['lab_chemistry_summary'] ?? null,
+            $mr['lab_blood_impression'] ?? null,
+            $mr['lab_urine_impression'] ?? null,
+        ])));
+
+        $candidates = [];
+        $complication = $emptyDx;
+        $permBlocks = [];
+
+        if (preg_match('/(hiperglikem|gda|gds|glukosa\s*4\+|glukosuria|polidips|poliuri|\bdm\b|diabetes)/i', $clinicalCorpus)) {
+            $candidates[] = [
+                'name' => 'DM Hiperglikemi',
+                'pdx' => "- GDA serial\n- BGA / keton darah\n- Fungsi ginjal & elektrolit",
+                'ptx' => "- Rehidrasi IV NaCl 0,9%\n- Evaluasi insulin sesuai protokol & status kalium",
+                'pmx' => "- TTV, kesadaran, dan GDA berkala\n- Asupan cairan dan produksi urin",
+                'education' => "- Kepatuhan pengobatan dan pengaturan nutrisi\n- Kontrol rutin kadar gula darah",
+            ];
+            $permBlocks[] = "DM Hiperglikemi\n- Temuan klinis/lab glukosa meningkat";
+        }
+
+        if (preg_match('/(leukosituria|bakteriuria|infeksi saluran kemih|\bisk\b|kencing keruh|bakteri\s+\d+|leukosit\s+\d{3,})/i', $clinicalCorpus)) {
+            $candidates[] = [
+                'name' => 'Infeksi Saluran Kemih (ISK)',
+                'pdx' => "- Urinalisis lengkap\n- Kultur urin & uji kepekaan antibiotik",
+                'ptx' => "- Antibiotik empiris sesuai indikasi klinis\n- Hidrasi adekuat",
+                'pmx' => "- Keluhan berkemih & suhu tubuh\n- Evaluasi respon terapi dan urinalisis ulang",
+                'education' => "- Menjaga kebersihan area urogenital\n- Anjuran asupan cairan cukup",
+            ];
+            $permBlocks[] = "Infeksi Saluran Kemih (ISK)\n- Temuan urinalisis/bakteriuria";
+        }
+
+        if (preg_match('/(hipokalem|kalium.*\(l\)|kalium\s*(darah)?\s*[:=]?\s*[12]\.\d|\bk\s*[:=]?\s*[12]\.\d)/i', $clinicalCorpus)) {
+            $candidates[] = [
+                'name' => 'Hipokalemia',
+                'pdx' => "- Serum elektrolit serial\n- EKG untuk evaluasi gelombang T/QT",
+                'ptx' => '- Koreksi kalium intravena/oral sesuai derajat & protokol klinis',
+                'pmx' => '- TTV, irama jantung, dan kadar kalium ulang',
+                'education' => '- Kepatuhan terapi koreksi elektrolit',
+            ];
+            $permBlocks[] = "Hipokalemia\n- Penurunan kadar kalium tercatat";
+        }
+
+        if (preg_match('/(hiponatrem|natrium.*\(l\)|natrium\s*(darah)?\s*[:=]?\s*1[0-2]\d|\bna\s*[:=]?\s*1[0-2]\d)/i', $clinicalCorpus)) {
+            $candidates[] = [
+                'name' => 'Hiponatremia',
+                'pdx' => "- Serum elektrolit serial\n- Osmolalitas serum bila diperlukan",
+                'ptx' => '- Koreksi natrium bertahap sesuai status volume & klinis',
+                'pmx' => '- Status neurologis, hidrasi, dan kadar natrium berkala',
+                'education' => '- Kepatuhan pembatasan/pengaturan cairan dan obat',
+            ];
+            $permBlocks[] = "Hiponatremia\n- Penurunan kadar natrium tercatat";
+        }
+
+        if (preg_match('/(pneumonia|infiltrat|ronki\s*\+|sesak|dyspnea)/i', $clinicalCorpus)) {
+            $isPneumonia = (bool) preg_match('/(pneumonia|infiltrat|ronki)/i', $clinicalCorpus);
+            $name = $isPneumonia ? 'Suspek Pneumonia / Gangguan Respirasi' : 'Observasi Dyspnea';
+            $candidates[] = [
+                'name' => $name,
+                'pdx' => '- Darah lengkap, foto toraks evaluasi, dan analisis gas darah bila perlu',
+                'ptx' => "- Oksigenasi sesuai target SpO2\n- Terapi definitif/suportif sesuai etiologi",
+                'pmx' => '- Frekuensi napas, SpO2, dan usaha napas',
+                'education' => '- Posisi setengah duduk dan tanda bahaya sesak memberat',
+            ];
+            $permBlocks[] = "{$name}\n- Temuan klinis/penunjang respirasi";
+        }
+
+        if (preg_match('/(anemia|hemoglobin.*\(l\)|hematokrit.*\(l\)|mikrosit)/i', $clinicalCorpus)) {
+            $candidates[] = [
+                'name' => 'Anemia / Penurunan Hematokrit',
+                'pdx' => '- Darah lengkap, indeks eritrosit, apusan darah tepi / profil besi',
+                'ptx' => '- Evaluasi etiologi & terapi suportif sesuai indikasi',
+                'pmx' => '- TTV, tanda perdarahan, dan kadar Hb/Hematokrit ulang',
+                'education' => '- Asupan nutrisi adekuat dan kepatuhan kontrol',
+            ];
+            $permBlocks[] = "Anemia / Penurunan Hematokrit\n- Penurunan parameter eritrosit tercatat";
+        }
+
+        if (preg_match('/(tinea|jamur\s*\d+|jamur)/i', $clinicalCorpus)) {
+            $complication = [
+                'name' => 'Tinea / Infeksi Jamur',
+                'pdx' => "- Pemeriksaan KOH 10–20%\n- Kultur jamur bila diperlukan",
+                'ptx' => '- Terapi antijamur topikal/sistemik sesuai evaluasi klinis',
+                'pmx' => '- Evaluasi lesi kulit & keluhan gatal',
+                'education' => '- Menjaga kebersihan dan area kulit tetap kering',
+            ];
+            $permBlocks[] = "Tinea / Infeksi Jamur\n- Temuan klinis/lab infeksi jamur";
+        }
+
+        $dxPrimary = $candidates[0] ?? null;
+        if ($dxPrimary === null) {
+            $chief = trim((string) ($s['chief_complaint'] ?? ''));
+            $dxPrimary = [
+                'name' => $chief !== '' ? 'Observasi Klinis: '.ucfirst($this->expandClinicalShorthand($chief)) : 'Observasi Klinis Pasien',
+                'pdx' => '- Evaluasi laboratorium darah & penunjang sesuai temuan klinis',
+                'ptx' => '- Terapi suportif dan simtomatis sesuai kondisi klinis pasien',
+                'pmx' => '- Pemantauan tanda vital (TD, Nadi, RR, Suhu, SpO2) dan keluhan',
+                'education' => '- Edukasi kondisi klinis, kepatuhan terapi, dan tanda bahaya',
+            ];
+            if ($chief !== '') {
+                $permBlocks[] = $dxPrimary['name']."\n- Keluhan utama tercatat";
+            }
+        }
+
+        $dxSec1 = $candidates[1] ?? $emptyDx;
+        $dxSec2 = $candidates[2] ?? $emptyDx;
+        $dxSec3 = $candidates[3] ?? $emptyDx;
+
+        return [
+            'permanent_problem_list' => implode("\n", $permBlocks),
+            'dx_primary' => $dxPrimary,
+            'dx_secondary_1' => $dxSec1,
+            'dx_secondary_2' => $dxSec2,
+            'dx_secondary_3' => $dxSec3,
+            'dx_complication' => $complication,
+            'differential_diagnosis' => '',
+            'medication_plan' => '',
+        ];
+    }
+
+    /**
+     * Preserve non-empty doctor-entered structured Morning Report fields when AI/fallback runs.
+     */
+    protected function mergeWithExistingStructured(?array $existing, ?array $generated): ?array
+    {
+        if (! is_array($existing) || $existing === []) {
+            return $generated;
+        }
+        if (! is_array($generated) || $generated === []) {
+            return $existing;
+        }
+
+        $isBlank = fn ($val): bool => in_array($this->flattenAiText($val), ['', '-'], true);
+
+        foreach ($existing as $key => $value) {
+            if (is_array($value) && ! array_is_list($value)) {
+                $genSub = is_array($generated[$key] ?? null) ? $generated[$key] : [];
+                foreach ($value as $subKey => $subVal) {
+                    if (! $isBlank($subVal)) {
+                        $genSub[$subKey] = is_array($subVal) ? $this->flattenAiText($subVal) : $subVal;
+                    }
+                }
+                $generated[$key] = $genSub;
+            } elseif (! $isBlank($value)) {
+                $generated[$key] = is_array($value) ? $this->flattenAiText($value) : $value;
+            }
+        }
+
+        return $generated;
+    }
+
+    /**
+     * Expand common Indonesian clinical shorthand into professional wording without altering numbers or facts.
+     */
+    protected function expandClinicalShorthand(?string $text): string
+    {
+        $value = trim((string) $text);
+        if ($value === '') {
+            return '-';
+        }
+
+        $replacements = [
+            '/\bgabisa\b/i' => 'tidak dapat',
+            '/\bgaada\b/i' => 'tidak ada',
+            '/\bga\b/i' => 'tidak',
+            '/\bgk\b/i' => 'tidak',
+            '/\btdk\b/i' => 'tidak',
+            '/\bkalo\b/i' => 'apabila',
+            '/\bsampe\b/i' => 'sampai',
+            '/\byg\b/i' => 'yang',
+            '/\bdgn\b/i' => 'dengan',
+            '/\bdg\b/i' => 'dengan',
+            '/\bkrn\b/i' => 'karena',
+            '/\butk\b/i' => 'untuk',
+            '/\bsdh\b/i' => 'sudah',
+            '/\bblm\b/i' => 'belum',
+            '/\bos\b/i' => 'pasien',
+            '/\b(\d+)\s*hr\b/i' => '$1 hari',
+            '/\b(\d+)\s*bln\b/i' => '$1 bulan',
+            '/\b(\d+)\s*thn\b/i' => '$1 tahun',
+            '/\b(\d+)\s*mgg\b/i' => '$1 minggu',
+            '/\bbb\b/i' => 'berat badan',
+            '/\bbak\b/i' => 'buang air kecil (BAK)',
+            '/\bbab\b/i' => 'buang air besar (BAB)',
+        ];
+
+        $expanded = preg_replace(array_keys($replacements), array_values($replacements), $value) ?? $value;
+
+        return trim($expanded);
     }
 
     public function testConnection(array $overrides = []): array
@@ -730,6 +1247,7 @@ class AiSoapService
                 'education' => $detail->education,
                 'follow_up_plan' => $detail->follow_up_plan,
             ],
+            'morning_report_structured' => $detail->morning_report_structured_json ?? [],
         ];
     }
 
@@ -749,20 +1267,208 @@ class AiSoapService
         }
 
         $fallback = $this->generateDeterministicFallback($clinicalData);
+        $decodedStructured = is_array($decoded['morning_report_structured'] ?? null)
+            ? $this->normalizeAiStructured($decoded['morning_report_structured'])
+            : [];
+
+        $subjectiveText = $this->flattenAiText($decoded['subjective'] ?? null);
+        $objectiveText = $this->flattenAiText($decoded['objective'] ?? null);
+        $assessmentText = $this->flattenAiText($decoded['assessment'] ?? null);
+        $planningText = $this->flattenAiText($decoded['planning'] ?? null);
+        $narrativeText = $this->flattenAiText($decoded['morning_report_narrative'] ?? null);
+
+        $mergedStructured = $fallback['morning_report_structured'];
+        if ($decodedStructured !== []) {
+            if (isset($decodedStructured['dx_primary'])) {
+                unset(
+                    $mergedStructured['dx_primary'],
+                    $mergedStructured['dx_secondary_1'],
+                    $mergedStructured['dx_secondary_2'],
+                    $mergedStructured['dx_secondary_3'],
+                    $mergedStructured['dx_complication'],
+                    $mergedStructured['differential_diagnosis'],
+                    $mergedStructured['medication_plan']
+                );
+            }
+            $mergedStructured = array_replace_recursive($mergedStructured, $decodedStructured);
+        }
 
         return [
-            'subjective' => (string) ($decoded['subjective'] ?? $fallback['subjective']),
-            'objective' => (string) ($decoded['objective'] ?? $fallback['objective']),
-            'assessment' => (string) ($decoded['assessment'] ?? $fallback['assessment']),
-            'planning' => (string) ($decoded['planning'] ?? $fallback['planning']),
-            'morning_report_narrative' => (string) ($decoded['morning_report_narrative'] ?? $fallback['morning_report_narrative']),
+            'subjective' => $subjectiveText !== '' ? $subjectiveText : $fallback['subjective'],
+            'objective' => $objectiveText !== '' ? $objectiveText : $fallback['objective'],
+            'assessment' => $assessmentText !== '' ? $assessmentText : $fallback['assessment'],
+            'planning' => $planningText !== '' ? $planningText : $fallback['planning'],
+            'morning_report_narrative' => $narrativeText !== '' ? $narrativeText : $fallback['morning_report_narrative'],
             'missing_fields' => is_array($decoded['missing_fields'] ?? null)
-                ? array_values(array_map('strval', $decoded['missing_fields']))
+                ? array_values(array_filter(array_map(fn ($item): string => $this->flattenAiText($item), $decoded['missing_fields']), static fn (string $v): bool => $v !== ''))
                 : $fallback['missing_fields'],
-            'morning_report_structured' => is_array($decoded['morning_report_structured'] ?? null)
-                ? array_replace_recursive($fallback['morning_report_structured'], $decoded['morning_report_structured'])
-                : $fallback['morning_report_structured'],
+            'morning_report_structured' => $mergedStructured,
         ];
+    }
+
+    /**
+     * Normalize AI-returned morning_report_structured so dx_* are always associative arrays
+     * and placeholder markers like "[Belum terisi...]" do not overwrite deterministic fallbacks.
+     */
+    protected function normalizeAiStructured(array $structured): array
+    {
+        $isBlankMarker = function (mixed $val): bool {
+            $t = $this->flattenAiText($val);
+
+            return $t === '' || $t === '-' || str_starts_with($t, '[Belum terisi');
+        };
+
+        $dxKeys = ['dx_primary', 'dx_secondary_1', 'dx_secondary_2', 'dx_secondary_3', 'dx_complication'];
+        foreach ($dxKeys as $dxKey) {
+            if (! array_key_exists($dxKey, $structured)) {
+                continue;
+            }
+            $val = $structured[$dxKey];
+            if (! is_array($val) || array_is_list($val)) {
+                $flat = $this->flattenAiText($val);
+                if ($isBlankMarker($flat)) {
+                    unset($structured[$dxKey]);
+                } else {
+                    $structured[$dxKey] = ['name' => $flat];
+                }
+            } else {
+                foreach ($val as $subKey => $subVal) {
+                    $flatSub = $this->flattenAiText($subVal);
+                    if ($isBlankMarker($flatSub)) {
+                        unset($val[$subKey]);
+                    } else {
+                        $val[$subKey] = $flatSub;
+                    }
+                }
+                if ($val === []) {
+                    unset($structured[$dxKey]);
+                } else {
+                    $structured[$dxKey] = $val;
+                }
+            }
+        }
+
+        foreach ($structured as $key => $value) {
+            if (in_array($key, $dxKeys, true)) {
+                continue;
+            }
+            $flatValue = $this->flattenAiText($value);
+            if ($isBlankMarker($flatValue)) {
+                unset($structured[$key]);
+            } else {
+                $structured[$key] = $flatValue;
+            }
+        }
+
+        return $structured;
+    }
+
+    protected function flattenAiText(mixed $val): string
+    {
+        if ($val === null || is_bool($val)) {
+            return '';
+        }
+
+        if (is_scalar($val)) {
+            return trim((string) $val);
+        }
+
+        if (! is_array($val) || $val === []) {
+            return '';
+        }
+
+        return implode("\n", $this->flattenAiLines($val));
+    }
+
+    /**
+     * Flatten AI JSON arrays (string lists, titled objects, or associative maps) into clean text lines.
+     *
+     * @return list<string>
+     */
+    protected function flattenAiLines(array $items): array
+    {
+        $lines = [];
+        $headingKeys = ['title', 'name', 'problem', 'diagnosis', 'header', 'heading', 'label', 'kategori', 'masalah'];
+        $wrapperKeys = ['text', 'value', 'content', 'summary', 'description'];
+
+        if (! array_is_list($items)) {
+            $heading = '';
+            $consumedKey = null;
+            foreach ($headingKeys as $hKey) {
+                if (isset($items[$hKey]) && is_scalar($items[$hKey]) && ! is_bool($items[$hKey])) {
+                    $candidate = trim((string) $items[$hKey]);
+                    if ($candidate !== '') {
+                        $heading = $candidate;
+                        $consumedKey = $hKey;
+                        break;
+                    }
+                }
+            }
+
+            if ($heading !== '') {
+                $lines[] = $heading;
+                foreach ($items as $subKey => $subVal) {
+                    if ($subKey === $consumedKey) {
+                        continue;
+                    }
+                    $subLines = $subVal === null || is_bool($subVal)
+                        ? []
+                        : (is_array($subVal) ? $this->flattenAiLines($subVal) : array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', (string) $subVal) ?: [])));
+                    foreach ($subLines as $subLine) {
+                        $lines[] = preg_match('/^([-•*]|\d+\.)\s/', $subLine) ? $subLine : '- '.$subLine;
+                    }
+                }
+
+                return $lines;
+            }
+
+            foreach ($items as $key => $subVal) {
+                $subLines = $subVal === null || is_bool($subVal)
+                    ? []
+                    : (is_array($subVal) ? $this->flattenAiLines($subVal) : array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', (string) $subVal) ?: [])));
+                if ($subLines === []) {
+                    continue;
+                }
+
+                $keyStr = trim((string) $key);
+                if (is_string($key) && $keyStr !== '' && ! ctype_digit($keyStr) && ! in_array(strtolower($keyStr), $wrapperKeys, true)) {
+                    if (is_array($subVal)) {
+                        $lines[] = $keyStr;
+                        foreach ($subLines as $subLine) {
+                            $lines[] = preg_match('/^([-•*]|\d+\.)\s/', $subLine) ? $subLine : '- '.$subLine;
+                        }
+                    } else {
+                        $lines[] = $keyStr.': '.implode(' ', $subLines);
+                    }
+                } else {
+                    foreach ($subLines as $subLine) {
+                        $lines[] = $subLine;
+                    }
+                }
+            }
+
+            return $lines;
+        }
+
+        foreach ($items as $item) {
+            if ($item === null || is_bool($item)) {
+                continue;
+            }
+            if (is_array($item)) {
+                foreach ($this->flattenAiLines($item) as $nestedLine) {
+                    if ($nestedLine !== '') {
+                        $lines[] = $nestedLine;
+                    }
+                }
+            } else {
+                $text = trim((string) $item);
+                if ($text !== '') {
+                    $lines[] = $text;
+                }
+            }
+        }
+
+        return $lines;
     }
 
     protected function formatGeminiErrorMessage(int $status, string $body): string

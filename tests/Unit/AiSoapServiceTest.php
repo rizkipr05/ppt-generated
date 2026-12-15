@@ -208,4 +208,90 @@ class AiSoapServiceTest extends TestCase
                 && str_contains($request->url(), 'models/gemini-3.5-flash-lite:generateContent');
         });
     }
+
+    public function test_expands_clinical_shorthand_into_professional_structured_morning_report(): void
+    {
+        /** @var AiSoapService $service */
+        $service = app(AiSoapService::class);
+
+        $result = $service->generateDeterministicFallback([
+            'department' => 'IGD dan Safir',
+            'patient' => ['full_name' => 'Ny. Contoh (Fiktif)', 'age' => 54],
+            'subjective' => [
+                'chief_complaint' => 'lemas seluruh badan 3hr',
+                'history_of_present_illness' => 'os mengeluh lemas 3hr makin parah, gabisa jalan, bak malam 3-4x, bb turun 87 menjadi 53 dlm 6bln.',
+                'past_medical_history' => 'gaada ht, dm tdk kontrol',
+                'social_history' => 'tdk merokok, tinggal dgn anak dan suami',
+            ],
+            'objective' => [
+                'blood_pressure' => '105/79',
+                'heart_rate' => '119',
+                'respiratory_rate' => '22',
+                'temperature' => '37.0',
+                'oxygen_saturation' => '98',
+            ],
+            'assessment' => ['diagnosis' => 'DM hiperglikemi'],
+            'planning' => ['therapy' => 'IV NaCl 0,9% 500ml'],
+        ]);
+
+        $structured = $result['morning_report_structured'];
+        $this->assertStringContainsString('tidak dapat', $structured['hpi']);
+        $this->assertStringContainsString('buang air kecil (BAK)', $structured['hpi']);
+        $this->assertStringContainsString('berat badan', $structured['hpi']);
+        $this->assertStringContainsString('6 bulan', $structured['hpi']);
+        $this->assertStringContainsString('1. Lemas seluruh badan 3 hari', $structured['temporary_problem_list']);
+        $this->assertStringContainsString('DM hiperglikemi', $structured['permanent_problem_list']);
+        $this->assertArrayNotHasKey('pmh', $structured);
+        $this->assertArrayNotHasKey('social_history', $structured);
+    }
+
+    public function test_normalizes_gemini_array_structured_fields_to_clean_strings(): void
+    {
+        config()->set('ai_soap.ai.provider', 'gemini');
+        config()->set('ai_soap.ai.api_key', 'AIzaSyTestGeminiKey12345');
+        config()->set('ai_soap.ai.endpoint', 'https://api.openai.com/v1/chat/completions');
+        config()->set('ai_soap.ai.model', 'gemini-3.5-flash-lite');
+
+        Http::fake([
+            'generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'content' => [
+                        'parts' => [[
+                            'text' => json_encode([
+                                'subjective' => ['Keluhan utama sesak napas'],
+                                'objective' => 'TD 130/80 mmHg',
+                                'assessment' => 'Pneumonia',
+                                'planning' => 'Antibiotik empiris',
+                                'morning_report_narrative' => 'Narasi ringkas pasien pneumonia.',
+                                'missing_fields' => [],
+                                'morning_report_structured' => [
+                                    'hpi' => ['Sesak napas sejak 2 hari.', 'Batuk berdahak kuning.'],
+                                    'temporary_problem_list' => ['1. Sesak napas', '2. Batuk berdahak'],
+                                    'permanent_problem_list' => [
+                                        ['title' => 'Pneumonia Komunitas', 'points' => ['Demam', 'Rhonki +/+']],
+                                    ],
+                                ],
+                            ]),
+                        ]],
+                    ],
+                ]],
+            ], 200),
+        ]);
+
+        /** @var AiSoapService $service */
+        $service = app(AiSoapService::class);
+        $result = $service->generateFromPayload([
+            'department' => 'IGD',
+            'patient' => ['full_name' => 'Pasien Uji'],
+            'subjective' => ['chief_complaint' => 'Sesak napas'],
+            'objective' => ['blood_pressure' => '130/80'],
+            'assessment' => ['diagnosis' => 'Pneumonia'],
+            'planning' => ['therapy' => 'Antibiotik'],
+        ]);
+
+        $this->assertSame('Keluhan utama sesak napas', $result['subjective']);
+        $this->assertSame("Sesak napas sejak 2 hari.\nBatuk berdahak kuning.", $result['morning_report_structured']['hpi']);
+        $this->assertSame("1. Sesak napas\n2. Batuk berdahak", $result['morning_report_structured']['temporary_problem_list']);
+        $this->assertSame("Pneumonia Komunitas\n- Demam\n- Rhonki +/+", $result['morning_report_structured']['permanent_problem_list']);
+    }
 }
