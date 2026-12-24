@@ -134,7 +134,7 @@
                         @foreach($slides as $idx => $slide)
                             <div x-show="current === {{ $idx }}" x-cloak
                                  class="absolute top-0 left-0 origin-top-left overflow-hidden"
-                                 :style="{ width: '960px', height: '540px', backgroundColor: '{{ $slide['bg'] }}', fontFamily: 'Arial, Helvetica, sans-serif', transform: 'scale(' + scale + ')' }">
+                                 :style="{ width: '960px', height: '540px', backgroundColor: '{{ $slide['bg'] }}', fontFamily: @js($slide['font_family'] ?? 'Arial, Helvetica, sans-serif'), transform: 'scale(' + scale + ')' }">
 
                                 @foreach($slide['elements'] as $el)
                                     @if($el['type'] === 'shape')
@@ -157,7 +157,7 @@
                                             $fitScale = $estH > $boxH ? max(0.62, min(1.0, ($boxH - 6) / max(1.0, $estH))) : 1.0;
                                         @endphp
                                         <div class="absolute {{ $fitScale <= 0.63 ? 'overflow-y-auto' : 'overflow-hidden' }}"
-                                             style="left: {{ $el['left'] }}%; top: {{ $el['top'] }}%; width: {{ $el['width'] }}%; height: {{ $el['height'] }}%; padding: 5px 7px; box-sizing: border-box; {{ $el['bg'] ? 'background-color:' . $el['bg'] . ';' : '' }} {{ $el['border'] ? 'border: 1px solid ' . $el['border'] . ';' : '' }}">
+                                             style="left: {{ $el['left'] }}%; top: {{ $el['top'] }}%; width: {{ $el['width'] }}%; height: {{ $el['height'] }}%; padding: 5px 7px; box-sizing: border-box; {{ ($el['valign'] ?? 'top') === 'middle' ? 'display: flex; flex-direction: column; justify-content: center;' : '' }} {{ $el['bg'] ? 'background-color:' . $el['bg'] . ';' : '' }} {{ $el['border'] ? 'border: 1px solid ' . $el['border'] . ';' : '' }}">
                                             @foreach($el['paragraphs'] as $pIdx => $p)
                                                 @php
                                                     $alignClass = match ($p['align']) {

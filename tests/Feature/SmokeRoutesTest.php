@@ -49,17 +49,24 @@ class SmokeRoutesTest extends TestCase
             ->assertDontSee('Upload Template PPTX Baru')
             ->assertDontSee('Referensi Placeholder Resmi');
 
-        // Pastikan hanya 1 template default (15 slide) tersedia di database & preview contohnya berfungsi
+        // Pastikan 2 template default (24 slide Pediatri & 15 slide Umum/IPD) tersedia dan preview contohnya berfungsi
         $templates = PptTemplate::query()->orderByDesc('slide_count')->get();
-        $this->assertCount(1, $templates);
-        $this->assertSame([15], $templates->pluck('slide_count')->all());
+        $this->assertCount(2, $templates);
+        $this->assertSame([24, 15], $templates->pluck('slide_count')->all());
 
         foreach ($templates as $tpl) {
-            $this->get(route('files.ppt-templates.preview', $tpl))
-                ->assertStatus(200)
-                ->assertSee('Identitas Pasien')
-                ->assertSee('DM Hiperglikemi')
-                ->assertSee('Pemeriksaan CXR IGD');
+            $previewRes = $this->get(route('files.ppt-templates.preview', $tpl))
+                ->assertStatus(200);
+
+            if ($tpl->slide_count === 24) {
+                $previewRes->assertSee('Kasus 1')
+                    ->assertSee('An. A.J.K')
+                    ->assertSee('Antropometri');
+            } else {
+                $previewRes->assertSee('Identitas Pasien')
+                    ->assertSee('DM Hiperglikemi')
+                    ->assertSee('Pemeriksaan CXR IGD');
+            }
 
             $this->get(route('files.ppt-templates.preview', ['pptTemplate' => $tpl, 'raw' => 1]))
                 ->assertStatus(200)
@@ -87,21 +94,27 @@ class SmokeRoutesTest extends TestCase
         // Halaman template terpisah dokter & daftar placeholder otomatis sudah dihapus
         $this->get('/dokter/ppt-templates')->assertStatus(404);
 
-        // Langkah 1 di Buat SOAP menampilkan hanya Template 1 (15 Slide)
+        // Langkah 1 di Buat SOAP menampilkan Template 1 (15 Slide) dan Template 2 (24 Slide Pediatri)
         $this->get('/dokter/soap/create')
             ->assertStatus(200)
             ->assertSee('Pilihan Template Morning Report Tersedia')
             ->assertSee('Template 1')
-            ->assertDontSee('Template 2')
+            ->assertSee('Template 2')
             ->assertDontSee('Daftar Placeholder Otomatis')
             ->assertDontSee('Input Manual SOAP');
 
         // Langkah 2 di Buat SOAP membuka form input setelah memilih Template 1 (15 Slide)
         $template1 = $templates->firstWhere('slide_count', 15);
+        $template2 = $templates->firstWhere('slide_count', 24);
         $this->get('/dokter/soap/create?template_id='.$template1->id)
             ->assertStatus(200)
             ->assertSee('Input Manual SOAP')
             ->assertDontSee('Daftar Placeholder Otomatis');
+
+        $this->get('/dokter/soap/create?template_id='.$template2->id)
+            ->assertStatus(200)
+            ->assertSee('Input Manual SOAP')
+            ->assertSee('Kalkulator Kurva Pertumbuhan WHO');
 
         // Halaman Buat SOAP menampilkan Input Manual SOAP dan Tempel Catatan HP, tanpa tab Upload Foto (OCR)
         $this->get('/dokter/soap/create?template_id='.$template1->id)
@@ -187,7 +200,7 @@ class SmokeRoutesTest extends TestCase
             'notes' => 'Disetujui dalam uji fitur.',
         ])->assertRedirect(route('doctor.soap.review', $createdSoap));
 
-        // Generate dengan template 15 slide & 12 slide
+        // Generate dengan template 24 slide & 15 slide
         foreach ($templates as $tpl) {
             $this->post(route('doctor.soap.generate-ppt', $createdSoap), [
                 'ppt_template_id' => $tpl->id,
@@ -196,10 +209,15 @@ class SmokeRoutesTest extends TestCase
             $createdSoap->refresh();
             $this->assertSame($tpl->slide_count, $createdSoap->latestPptExport->slide_count);
 
-            $this->get(route('files.ppt-exports.preview', $createdSoap->latestPptExport))
+            $exportPreview = $this->get(route('files.ppt-exports.preview', $createdSoap->latestPptExport))
                 ->assertStatus(200)
-                ->assertSee('Identitas Pasien')
                 ->assertSee('Unduh File .pptx');
+
+            if ($tpl->slide_count === 24) {
+                $exportPreview->assertSee('Anamnesis');
+            } else {
+                $exportPreview->assertSee('Identitas Pasien');
+            }
 
             $this->get(route('files.ppt-exports.download', $createdSoap->latestPptExport))
                 ->assertStatus(200);

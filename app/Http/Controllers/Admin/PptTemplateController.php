@@ -7,6 +7,7 @@ use App\Http\Requests\Admin\StorePptTemplateRequest;
 use App\Http\Requests\Admin\UpdatePptTemplateRequest;
 use App\Models\PptTemplate;
 use App\Services\ActivityLogService;
+use App\Services\DefaultPptTemplateBuilder;
 use App\Services\PptGeneratorService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\DB;
@@ -17,8 +18,10 @@ use Throwable;
 
 class PptTemplateController extends Controller
 {
-    public function index(): View
+    public function index(DefaultPptTemplateBuilder $templateBuilder): View
     {
+        $templateBuilder->syncOfficialTemplates(auth()->id());
+
         $templates = PptTemplate::query()
             ->withCount('exports')
             ->orderByDesc('slide_count')

@@ -9,6 +9,7 @@ use App\Models\SoapRecord;
 use App\Models\SoapRevision;
 use App\Services\ActivityLogService;
 use App\Services\AiSoapService;
+use App\Services\DefaultPptTemplateBuilder;
 use App\Services\OcrExtractionService;
 use App\Services\PptGeneratorService;
 use Illuminate\Http\RedirectResponse;
@@ -19,10 +20,12 @@ use Throwable;
 
 class SoapReviewController extends Controller
 {
-    public function show(SoapRecord $soapRecord): View
+    public function show(SoapRecord $soapRecord, DefaultPptTemplateBuilder $templateBuilder): View
     {
         $this->authorize('review', $soapRecord);
         $soapRecord->load(['patient', 'doctor.user', 'detail', 'attachments', 'revisions.user', 'pptExports.template']);
+
+        $templateBuilder->syncOfficialTemplates(auth()->id());
 
         $templates = PptTemplate::query()
             ->orderByDesc('is_active')

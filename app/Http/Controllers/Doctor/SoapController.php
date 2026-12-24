@@ -12,8 +12,10 @@ use App\Models\SoapRecord;
 use App\Models\SoapRevision;
 use App\Services\ActivityLogService;
 use App\Services\AiSoapService;
+use App\Services\DefaultPptTemplateBuilder;
 use App\Services\OcrExtractionService;
 use App\Services\SystemSettingService;
+use App\Services\WhoGrowthChartService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -63,11 +65,16 @@ class SoapController extends Controller
         ));
     }
 
-    public function create(Request $request, SystemSettingService $settings): View
-    {
+    public function create(
+        Request $request,
+        SystemSettingService $settings,
+        WhoGrowthChartService $whoService,
+        DefaultPptTemplateBuilder $templateBuilder
+    ): View {
         $doctor = auth()->user()->doctor;
         abort_unless($doctor !== null, 403, 'Profil dokter belum tersedia.');
 
+        $templateBuilder->syncOfficialTemplates(auth()->id());
         $patients = Patient::query()->orderBy('full_name')->get();
         $templates = PptTemplate::query()->orderByDesc('is_active')->orderByDesc('slide_count')->get();
         $selectedTemplateId = $request->integer('template_id') ?: (int) old('preferred_ppt_template_id');
@@ -75,8 +82,9 @@ class SoapController extends Controller
         $maxUploadMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
         $requestedMethod = (string) $request->input('method', 'manual');
         $initialMethod = in_array($requestedMethod, ['manual', 'notes'], true) ? $requestedMethod : 'manual';
+        $whoCompactLmsJson = $whoService->getCompactLmsJson();
 
-        return view('doctor.soap.create', compact('doctor', 'patients', 'templates', 'selectedTemplateId', 'selectedTemplate', 'maxUploadMb', 'initialMethod'));
+        return view('doctor.soap.create', compact('doctor', 'patients', 'templates', 'selectedTemplateId', 'selectedTemplate', 'maxUploadMb', 'initialMethod', 'whoCompactLmsJson'));
     }
 
     public function parseNotes(
@@ -181,6 +189,13 @@ class SoapController extends Controller
                 if (in_array($k, ['lab_chemistry_summary', 'lab_blood_impression', 'lab_urine_impression'], true)) {
                     if (trim((string) ($structuredInput[$k] ?? '')) === '') {
                         $structuredInput[$k] = $cleanVal;
+                        $extractedExamFields[$k] = $cleanVal;
+                    }
+                } elseif (in_array($k, ['lab_blood_impression_numbered', 'lab_urine_impression_1', 'lab_urine_impression_2'], true)) {
+                    $pedInput = is_array($structuredInput['pediatric'] ?? null) ? $structuredInput['pediatric'] : [];
+                    if (trim((string) ($pedInput[$k] ?? '')) === '') {
+                        $pedInput[$k] = $cleanVal;
+                        $structuredInput['pediatric'] = $pedInput;
                         $extractedExamFields[$k] = $cleanVal;
                     }
                 } elseif (trim((string) ($payload[$k] ?? '')) === '') {
@@ -306,7 +321,8 @@ class SoapController extends Controller
                 'lab_chemistry_summary' => $structuredInput['lab_chemistry_summary'] ?? null,
                 'lab_blood_impression' => $structuredInput['lab_blood_impression'] ?? null,
                 'lab_urine_impression' => $structuredInput['lab_urine_impression'] ?? null,
-            ], static fn ($v): bool => trim((string) $v) !== ''),
+                'pediatric' => is_array($structuredInput['pediatric'] ?? null) ? $structuredInput['pediatric'] : null,
+            ], static fn ($v): bool => is_array($v) ? $v !== [] : trim((string) $v) !== ''),
         ];
 
         try {
@@ -420,7 +436,18 @@ class SoapController extends Controller
             $slotHasValue = false;
             foreach ($examExtracted as $k => $v) {
                 $cleanVal = $this->flattenExamValue($v);
-                if ($cleanVal !== '' && in_array($k, ['lab_blood', 'lab_chemistry_summary', 'lab_blood_impression', 'lab_urine', 'lab_urine_impression', 'ekg_findings', 'cxr_findings'], true)) {
+                if ($cleanVal !== '' && in_array($k, [
+                    'lab_blood',
+                    'lab_chemistry_summary',
+                    'lab_blood_impression',
+                    'lab_blood_impression_numbered',
+                    'lab_urine',
+                    'lab_urine_impression',
+                    'lab_urine_impression_1',
+                    'lab_urine_impression_2',
+                    'ekg_findings',
+                    'cxr_findings',
+                ], true)) {
                     $fields[$k] = $cleanVal;
                     $slotHasValue = true;
                 }
@@ -884,19 +911,25 @@ class SoapController extends Controller
         return view('doctor.soap.show', compact('soapRecord'));
     }
 
-    public function edit(SoapRecord $soapRecord, SystemSettingService $settings): View
-    {
+    public function edit(
+        SoapRecord $soapRecord,
+        SystemSettingService $settings,
+        WhoGrowthChartService $whoService,
+        DefaultPptTemplateBuilder $templateBuilder
+    ): View {
         $this->authorize('update', $soapRecord);
         $soapRecord->load(['patient', 'detail', 'attachments']);
 
+        $templateBuilder->syncOfficialTemplates(auth()->id());
         $doctor = auth()->user()->doctor;
         $patients = Patient::query()->orderBy('full_name')->get();
         $templates = PptTemplate::query()->orderByDesc('is_active')->orderByDesc('slide_count')->get();
         $selectedTemplateId = $soapRecord->preferred_ppt_template_id ?? ($templates->firstWhere('is_active', true)?->id ?? $templates->first()?->id);
         $selectedTemplate = $selectedTemplateId ? $templates->firstWhere('id', $selectedTemplateId) : null;
         $maxUploadMb = (int) $settings->get('soap_max_upload_mb', config('ai_soap.uploads.max_upload_mb', 10));
+        $whoCompactLmsJson = $whoService->getCompactLmsJson();
 
-        return view('doctor.soap.edit', compact('soapRecord', 'doctor', 'patients', 'templates', 'selectedTemplateId', 'selectedTemplate', 'maxUploadMb'));
+        return view('doctor.soap.edit', compact('soapRecord', 'doctor', 'patients', 'templates', 'selectedTemplateId', 'selectedTemplate', 'maxUploadMb', 'whoCompactLmsJson'));
     }
 
     public function update(
@@ -1062,8 +1095,27 @@ class SoapController extends Controller
 
     protected function attachExaminationImages(Request $request, SoapRecord $soap): void
     {
-        foreach (['lab_blood_image', 'lab_urine_image', 'ekg_image', 'cxr_image'] as $slotField) {
+        if ($request->boolean('remove_physical_exam_image') && ! $request->hasFile('physical_exam_image')) {
+            $soap->attachments()
+                ->where('attachment_type', 'physical_exam_image')
+                ->get()
+                ->each(function (SoapAttachment $att): void {
+                    Storage::disk('local')->delete($att->stored_path);
+                    $att->delete();
+                });
+        }
+
+        foreach (['lab_blood_image', 'lab_urine_image', 'ekg_image', 'cxr_image', 'physical_exam_image'] as $slotField) {
             if ($request->hasFile($slotField)) {
+                if ($slotField === 'physical_exam_image') {
+                    $soap->attachments()
+                        ->where('attachment_type', 'physical_exam_image')
+                        ->get()
+                        ->each(function (SoapAttachment $att): void {
+                            Storage::disk('local')->delete($att->stored_path);
+                            $att->delete();
+                        });
+                }
                 $image = $request->file($slotField);
                 $path = $image->store('soap_attachments/'.$soap->id, 'local');
                 SoapAttachment::query()->create([
@@ -1204,6 +1256,43 @@ class SoapController extends Controller
                 $existing[$dxKey] = $cleanedRow;
             } else {
                 unset($existing[$dxKey]);
+            }
+        }
+
+        if (is_array($input['pediatric'] ?? null)) {
+            $pedInput = $input['pediatric'];
+            $cleanedPed = [];
+            foreach ($pedInput as $pKey => $pVal) {
+                if ($pKey === 'plans' && is_array($pVal)) {
+                    $cleanedPlans = [];
+                    foreach ($pVal as $planRow) {
+                        if (! is_array($planRow)) {
+                            continue;
+                        }
+                        $cleanedPlanRow = [
+                            'no' => $cleanStr($planRow['no'] ?? ''),
+                            'problem' => $cleanStr($planRow['problem'] ?? ''),
+                            'diagnostic' => $cleanStr($planRow['diagnostic'] ?? ''),
+                            'therapy' => $cleanStr($planRow['therapy'] ?? ''),
+                            'monitoring' => $cleanStr($planRow['monitoring'] ?? ''),
+                            'education' => $cleanStr($planRow['education'] ?? ''),
+                        ];
+                        if (array_filter($cleanedPlanRow, static fn (string $v): bool => $v !== '') !== []) {
+                            $cleanedPlans[] = $cleanedPlanRow;
+                        }
+                    }
+                    $cleanedPed['plans'] = $cleanedPlans;
+                } elseif (is_scalar($pVal) || $pVal === null) {
+                    $cleanedStr = $cleanStr($pVal);
+                    if ($cleanedStr !== '') {
+                        $cleanedPed[$pKey] = $cleanedStr;
+                    }
+                }
+            }
+            if ($cleanedPed !== []) {
+                $existing['pediatric'] = $cleanedPed;
+            } else {
+                unset($existing['pediatric']);
             }
         }
 

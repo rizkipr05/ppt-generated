@@ -31,6 +31,7 @@ class PptGeneratorService
         protected DefaultPptTemplateBuilder $templateBuilder,
         protected SystemSettingService $settings,
         protected ActivityLogService $activityLog,
+        protected WhoGrowthChartService $whoChartService,
     ) {}
 
     public function inspectTemplate(string $pptxPath): array
@@ -118,17 +119,52 @@ class PptGeneratorService
         $templateAbsPath = Storage::disk('local')->path($template->file_path);
         $placeholders = $this->buildPlaceholdersForSoap($soapRecord);
 
-        $slotTypes = ['lab_blood_image', 'lab_urine_image', 'ekg_image', 'cxr_image'];
+        $slotTypes = ['lab_blood_image', 'lab_urine_image', 'ekg_image', 'cxr_image', 'physical_exam_image'];
         $imagePaths = [];
+        $urineImgEntry = null;
 
         foreach ($soapRecord->attachments as $attachment) {
             if ($attachment->include_in_ppt && $attachment->isImage() && Storage::disk('local')->exists($attachment->stored_path)) {
-                $imagePaths[] = [
+                $entry = [
                     'path' => Storage::disk('local')->path($attachment->stored_path),
                     'caption' => $attachment->original_name,
                     'slot' => in_array($attachment->attachment_type, $slotTypes, true) ? $attachment->attachment_type : null,
                 ];
+                $imagePaths[] = $entry;
+                if ($attachment->attachment_type === 'lab_urine_image') {
+                    $urineImgEntry = $entry;
+                }
             }
+        }
+
+        if ($urineImgEntry !== null) {
+            $imagePaths[] = [
+                'path' => $urineImgEntry['path'],
+                'caption' => $urineImgEntry['caption'],
+                'slot' => 'lab_urine_image_2',
+            ];
+        }
+
+        $tempWhoDir = null;
+        $isPediatric = $template->slide_count === 24 || str_contains((string) $template->file_path, 'pediatri');
+        if ($isPediatric) {
+            $tempWhoDir = storage_path('app/private/temp_who_'.uniqid());
+            $ped = is_array($soapRecord->detail?->morning_report_structured_json['pediatric'] ?? null)
+                ? $soapRecord->detail->morning_report_structured_json['pediatric']
+                : [];
+            $whoMeta = $this->resolvePediatricGrowthMeta($soapRecord, $ped);
+            $chartPaths = $this->whoChartService->renderChartImages(
+                $tempWhoDir,
+                $whoMeta['gender'],
+                $whoMeta['age_years'],
+                $whoMeta['age_months'],
+                $whoMeta['age_days'],
+                $whoMeta['weight_kg'],
+                $whoMeta['height_cm']
+            );
+            $imagePaths[] = ['path' => $chartPaths['bb_u'], 'caption' => 'Kurva WHO BB/U', 'slot' => 'who_bb_u_chart'];
+            $imagePaths[] = ['path' => $chartPaths['pb_u'], 'caption' => 'Kurva WHO PB/U', 'slot' => 'who_pb_u_chart'];
+            $imagePaths[] = ['path' => $chartPaths['bb_pb'], 'caption' => 'Kurva WHO BB/PB', 'slot' => 'who_bb_pb_chart'];
         }
 
         $resolvedCustomName = $this->sanitizeExportFileName($customFileName ?? $soapRecord->preferred_ppt_filename);
@@ -158,7 +194,19 @@ class PptGeneratorService
 
         $absoluteExportPath = Storage::disk('local')->path($relativeExportPath);
 
-        $result = $this->generateFromData($templateAbsPath, $absoluteExportPath, $placeholders, $imagePaths);
+        try {
+            $result = $this->generateFromData($templateAbsPath, $absoluteExportPath, $placeholders, $imagePaths);
+        } finally {
+            if ($tempWhoDir !== null && is_dir($tempWhoDir)) {
+                $files = glob($tempWhoDir.'/*');
+                if (is_array($files)) {
+                    foreach ($files as $f) {
+                        @unlink($f);
+                    }
+                }
+                @rmdir($tempWhoDir);
+            }
+        }
 
         return DB::transaction(function () use ($soapRecord, $template, $actor, $fileName, $relativeExportPath, $result): PptExport {
             $export = PptExport::query()->create([
@@ -473,7 +521,7 @@ class PptGeneratorService
 
         $examDateObj = $soapRecord->exam_date ?? now();
 
-        return [
+        $basePlaceholders = [
             'hospital_name' => $hospitalName,
             'report_title' => $reportTitle,
             'soap_code' => $soapRecord->soap_code,
@@ -547,6 +595,28 @@ class PptGeneratorService
             'permanent_problem_list_2' => $permProblemSplit['part2'],
 
             'diagnosis' => $orDash($detail?->diagnosis ?: $detail?->ai_assessment),
+            'secondary_diagnoses' => (function () use ($detail, $secondaryLines, $dxSec1, $dxSec2, $dxSec3): string {
+                $raw = trim((string) ($detail?->secondary_diagnoses ?? ''));
+                if ($raw !== '') {
+                    return implode('; ', $secondaryLines !== [] ? $secondaryLines : [$raw]);
+                }
+                $fromMr = array_values(array_filter([
+                    $this->flattenStructuredText($dxSec1['name'] ?? null),
+                    $this->flattenStructuredText($dxSec2['name'] ?? null),
+                    $this->flattenStructuredText($dxSec3['name'] ?? null),
+                ], static fn (string $v): bool => $v !== '' && $v !== '-'));
+
+                return $fromMr !== [] ? implode('; ', $fromMr) : '-';
+            })(),
+            'complication_diagnoses' => (function () use ($detail, $compLines, $dxComp): string {
+                $raw = trim((string) ($detail?->complication_diagnoses ?? ''));
+                if ($raw !== '') {
+                    return implode('; ', $compLines !== [] ? $compLines : [$raw]);
+                }
+                $fromMr = $this->flattenStructuredText($dxComp['name'] ?? null);
+
+                return ($fromMr !== '' && $fromMr !== '-') ? $fromMr : '-';
+            })(),
             'differential_diagnosis' => $orDash($detail?->differential_diagnosis),
             'medical_problems' => $orDash($detail?->medical_problems),
             'diagnostic_plan' => $defaultPdx,
@@ -585,6 +655,392 @@ class PptGeneratorService
             'dx_complication_ptx' => $pickNonEmpty($dxComp['ptx'] ?? null, '-'),
             'dx_complication_pmx' => $pickNonEmpty($dxComp['pmx'] ?? null, '-'),
             'dx_complication_edu' => $pickNonEmpty($dxComp['education'] ?? null, '-'),
+        ];
+
+        return array_merge($basePlaceholders, $this->buildPediatricPlaceholders($soapRecord, $basePlaceholders));
+    }
+
+    /**
+     * @return array{gender: string, age_years: int, age_months: int, age_days: int, age_label: string, dob_label: string, weight_kg: float|null, height_cm: float|null}
+     */
+    protected function resolvePediatricGrowthMeta(SoapRecord $soapRecord, array $ped): array
+    {
+        $patient = $soapRecord->patient;
+        $examDate = $soapRecord->exam_date ?? now();
+        $dob = $patient?->date_of_birth;
+
+        $ageYears = is_numeric($ped['age_years'] ?? null) ? max(0, (int) $ped['age_years']) : null;
+        $ageMonths = is_numeric($ped['age_months'] ?? null) ? max(0, (int) $ped['age_months']) : null;
+        $ageDays = is_numeric($ped['age_days'] ?? null) ? max(0, (int) $ped['age_days']) : null;
+
+        if ($ageYears === null && $ageMonths === null && $ageDays === null) {
+            if ($dob !== null) {
+                $diff = $dob->diff($examDate);
+                $ageYears = (int) $diff->y;
+                $ageMonths = (int) $diff->m;
+                $ageDays = (int) $diff->d;
+            } else {
+                $ageYears = max(0, (int) ($patient?->computed_age ?? 0));
+                $ageMonths = 0;
+                $ageDays = 0;
+            }
+        }
+
+        $ageYears ??= 0;
+        $ageMonths ??= 0;
+        $ageDays ??= 0;
+
+        $parts = [];
+        if ($ageYears > 0) {
+            $parts[] = $ageYears.' tahun';
+        }
+        if ($ageMonths > 0 || $ageYears > 0) {
+            $parts[] = $ageMonths.' bulan';
+        }
+        if ($ageDays > 0 || $parts === []) {
+            $parts[] = $ageDays.' hari';
+        }
+        $ageLabel = implode(' ', $parts);
+
+        $dobLabel = $dob ? $dob->locale('id')->translatedFormat('d F Y') : trim((string) ($ped['dob_text'] ?? ''));
+
+        $parseFloat = static function (mixed $v): ?float {
+            if ($v === null || $v === '') {
+                return null;
+            }
+            $norm = str_replace(',', '.', trim((string) $v));
+
+            return is_numeric($norm) ? (float) $norm : null;
+        };
+
+        return [
+            'gender' => (string) ($patient?->gender ?? 'L'),
+            'age_years' => $ageYears,
+            'age_months' => $ageMonths,
+            'age_days' => $ageDays,
+            'age_label' => $ageLabel,
+            'dob_label' => $dobLabel,
+            'weight_kg' => $parseFloat($ped['weight_kg'] ?? null),
+            'height_cm' => $parseFloat($ped['height_cm'] ?? null),
+        ];
+    }
+
+    /**
+     * @param  array<string, string>  $base
+     * @return array<string, string>
+     */
+    protected function buildPediatricPlaceholders(SoapRecord $soapRecord, array $base): array
+    {
+        $detail = $soapRecord->detail;
+        $mr = $detail?->morning_report_structured_json ?? [];
+        $ped = is_array($mr['pediatric'] ?? null) ? $mr['pediatric'] : [];
+        $orDash = fn (mixed $v): string => ($t = $this->flattenStructuredText($v)) !== '' ? $t : '-';
+
+        $meta = $this->resolvePediatricGrowthMeta($soapRecord, $ped);
+        $calc = $this->whoChartService->calculate(
+            $meta['gender'],
+            $meta['age_years'],
+            $meta['age_months'],
+            $meta['age_days'],
+            $meta['weight_kg'],
+            $meta['height_cm']
+        );
+
+        $ageDob = $meta['dob_label'] !== ''
+            ? $meta['age_label'].' / '.$meta['dob_label']
+            : $meta['age_label'];
+
+        $isBlank = static fn (mixed $v): bool => $v === '' || $v === '-' || str_starts_with((string) $v, '[Belum terisi');
+        $mrHpi = $this->flattenStructuredText($mr['hpi'] ?? null);
+        $rawHpi = $this->flattenStructuredText($detail?->history_of_present_illness ?? null);
+        $hpiMerged = ! $isBlank($mrHpi) ? $mrHpi : $rawHpi;
+        if ($hpiMerged !== '') {
+            $split = $this->splitPediatricHpi($hpiMerged);
+            $hpi1Raw = $split['part1'];
+            $hpi2Raw = $split['part2'];
+        } else {
+            $hpi1Raw = $this->flattenStructuredText($ped['hpi_part_1'] ?? null);
+            $hpi2Raw = $this->flattenStructuredText($ped['hpi_part_2'] ?? null);
+            if ($hpi1Raw !== '' && $hpi2Raw === '') {
+                $split = $this->splitPediatricHpi($hpi1Raw);
+                $hpi1Raw = $split['part1'];
+                $hpi2Raw = $split['part2'];
+            } elseif ($hpi1Raw === '' && $hpi2Raw === '') {
+                $hpi1Raw = '-';
+                $hpi2Raw = '-';
+            }
+        }
+
+        $polished = is_array($mr['polished_histories'] ?? null) ? $mr['polished_histories'] : [];
+        $pickPolished = static function (string $key, mixed $rawVal) use ($polished, $orDash): string {
+            $p = trim((string) ($polished[$key] ?? ''));
+
+            return $p !== '' ? $p : $orDash($rawVal);
+        };
+
+        $pmhRaw = $this->flattenStructuredText($polished['past_medical_history'] ?? ($detail?->past_medical_history ?? null));
+        $allergyRaw = $this->flattenStructuredText($polished['allergy_history'] ?? ($detail?->allergy_history ?? null));
+        $pmhAllergy = trim(implode("\n", array_filter([
+            $pmhRaw,
+            ($allergyRaw !== '' && ($pmhRaw === '' || ! str_contains(mb_strtolower($pmhRaw), mb_strtolower($allergyRaw)))) ? $allergyRaw : '',
+        ])));
+
+        $igdTtv = $this->flattenStructuredText($ped['igd_ttv_bullets'] ?? null);
+        if ($igdTtv === '') {
+            $hrRaw = filled($detail?->heart_rate)
+                ? (string) $detail->heart_rate
+                : $this->flattenStructuredText($ped['igd_hr_auscultation'] ?? null);
+            $igdTtv = implode("\n", array_filter([
+                filled($detail?->temperature) ? '●   Suhu : '.$detail->temperature.(str_contains(strtolower($detail->temperature), 'c') ? '' : ' °C (aksila)') : null,
+                $hrRaw !== '' ? '●   HR : '.$hrRaw.(str_contains(strtolower($hrRaw), 'menit') ? '' : ' x/menit') : null,
+                filled($detail?->respiratory_rate) ? '●   RR : '.$detail->respiratory_rate.(str_contains(strtolower($detail->respiratory_rate), 'menit') ? '' : ' x/menit') : null,
+                filled($detail?->oxygen_saturation) ? '●   SpO2 : '.$detail->oxygen_saturation.(str_contains($detail->oxygen_saturation, '%') ? '' : ' %') : null,
+                filled($detail?->blood_pressure) ? '●   TD : '.$detail->blood_pressure.(str_contains(strtolower($detail->blood_pressure), 'mmhg') ? '' : ' mmHg') : null,
+            ])) ?: '-';
+        } else {
+            $igdTtv = $this->formatBulletLines($igdTtv, '●   ');
+        }
+
+        $wardTtv = $this->flattenStructuredText($ped['ward_ttv_bullets'] ?? null);
+        if ($wardTtv === '') {
+            $wardTtv = implode("\n", array_filter([
+                filled($ped['ward_bp'] ?? null) ? '●   TD : '.$this->flattenStructuredText($ped['ward_bp']) : null,
+                filled($ped['ward_temp'] ?? null) ? '●   Suhu : '.$this->flattenStructuredText($ped['ward_temp']) : null,
+                filled($ped['ward_hr'] ?? null) ? '●   Nadi : '.$this->flattenStructuredText($ped['ward_hr']) : null,
+                filled($ped['ward_rr'] ?? null) ? '●   RR : '.$this->flattenStructuredText($ped['ward_rr']) : null,
+                filled($ped['ward_spo2'] ?? null) ? '●   SpO2 : '.$this->flattenStructuredText($ped['ward_spo2']) : null,
+            ])) ?: '-';
+        } else {
+            $wardTtv = $this->formatBulletLines($wardTtv, '●   ');
+        }
+
+        $bbComma = $meta['weight_kg'] !== null ? str_replace('.', ',', rtrim(rtrim(number_format($meta['weight_kg'], 2, '.', ''), '0'), '.')) : '-';
+        $pbClean = $meta['height_cm'] !== null ? str_replace('.', ',', rtrim(rtrim(number_format($meta['height_cm'], 1, '.', ''), '0'), '.')) : '-';
+        $summaryBanner = sprintf(
+            '%s / %s / %s / BB %s kg / PB %s cm',
+            $base['patient_name'],
+            $meta['age_label'],
+            $calc['gender_label'],
+            $bbComma,
+            $pbClean
+        );
+
+        $dlImpRaw = $this->flattenStructuredText($ped['lab_blood_impression_numbered'] ?? ($mr['pediatric_lab_blood_numbered'] ?? null));
+        if ($dlImpRaw === '') {
+            $bloodLines = trim(implode("\n", array_filter([
+                $this->flattenStructuredText($detail?->lab_blood ?? null),
+                $this->flattenStructuredText($mr['lab_chemistry_summary'] ?? null),
+            ])));
+            if ($bloodLines !== '') {
+                $dlImpRaw = app(OcrExtractionService::class)->formatNumberedLabLines($bloodLines);
+            } else {
+                $dlImpRaw = $this->flattenStructuredText($mr['lab_blood_impression'] ?? ($detail?->supporting_examination ?? null));
+            }
+        }
+
+        $ulImp1 = $this->flattenStructuredText($ped['lab_urine_impression_1'] ?? ($mr['pediatric_lab_urine_1'] ?? null));
+        $ulImp2 = $this->flattenStructuredText($ped['lab_urine_impression_2'] ?? ($mr['pediatric_lab_urine_2'] ?? null));
+        if ($ulImp1 === '' && $ulImp2 === '') {
+            $urineLines = $this->flattenStructuredText($detail?->lab_urine ?? null);
+            if ($urineLines !== '') {
+                $enrichedUrine = app(OcrExtractionService::class)->enrichNumberedLabExplanations('lab_urine', ['lab_urine' => $urineLines]);
+                $ulImp1 = trim((string) ($enrichedUrine['lab_urine_impression_1'] ?? ''));
+                $ulImp2 = trim((string) ($enrichedUrine['lab_urine_impression_2'] ?? ''));
+            }
+            if ($ulImp1 === '' && $ulImp2 === '') {
+                $ulSplit = $this->splitTextIntoTwoHalves($this->flattenStructuredText($mr['lab_urine_impression'] ?? null));
+                $ulImp1 = $ulSplit['part1'];
+                $ulImp2 = $ulSplit['part2'];
+            }
+        }
+
+        $hasPhysicalExamPhoto = $soapRecord->relationLoaded('attachments')
+            ? $soapRecord->attachments->contains(fn ($a): bool => $a->attachment_type === 'physical_exam_image' && $a->include_in_ppt)
+            : ($soapRecord->exists && $soapRecord->attachments()->where('attachment_type', 'physical_exam_image')->where('include_in_ppt', true)->exists());
+        $patientPhysicalExamNote = $orDash($ped['patient_physical_exam_note'] ?? ($ped['ward_exam_genitalia_detail'] ?? ($ped['ward_exam_genitalia'] ?? null)));
+
+        $plans = is_array($ped['plans'] ?? null) ? $ped['plans'] : [];
+        $planVal = function (int $idx, string $key, string $fallback = '') use ($plans): string {
+            $row = is_array($plans[$idx] ?? null) ? $plans[$idx] : [];
+            $val = $this->flattenStructuredText($row[$key] ?? null);
+
+            return $val !== '' ? $val : $fallback;
+        };
+
+        $problemList = $this->flattenStructuredText($ped['problem_list'] ?? ($detail?->temporary_problem_list ?? ($mr['temporary_problem_list'] ?? ($detail?->medical_problems ?? null))));
+
+        return [
+            'pediatric_case_title' => $orDash($ped['case_title'] ?? 'Kasus 1'),
+            'pediatric_age_dob' => $ageDob,
+            'mother_name' => $orDash($ped['mother_name'] ?? null),
+            'mother_age' => $orDash($ped['mother_age'] ?? null),
+            'mother_education' => $orDash($ped['mother_education'] ?? null),
+            'mother_occupation' => $orDash($ped['mother_occupation'] ?? null),
+            'father_name' => $orDash($ped['father_name'] ?? null),
+            'father_age' => $orDash($ped['father_age'] ?? null),
+            'father_education' => $orDash($ped['father_education'] ?? null),
+            'father_occupation' => $orDash($ped['father_occupation'] ?? null),
+
+            'hpi_pediatric_1' => $this->formatBulletLines($hpi1Raw, '●   '),
+            'hpi_pediatric_2' => $this->formatBulletLines($hpi2Raw, '●   '),
+            'pmh_allergy_pediatric' => $this->formatBulletLines($pmhAllergy, '●   '),
+            'medications' => $this->formatBulletLines($pickPolished('medication_history', $detail?->medication_history), '●   '),
+            'family_history' => $this->formatBulletLines($pickPolished('family_history', $detail?->family_history), '●   '),
+            'hospitalization_surgery_history' => $this->formatBulletLines($pickPolished('hospitalization_history', $detail?->hospitalization_history), '●   '),
+            'immunization_history' => $pickPolished('immunization_history', $ped['immunization_history'] ?? null),
+            'prenatal_history' => $pickPolished('prenatal_history', $ped['prenatal_history'] ?? null),
+            'natal_history' => $pickPolished('natal_history', $ped['natal_history'] ?? null),
+            'neonatal_history' => $pickPolished('neonatal_history', $ped['neonatal_history'] ?? null),
+            'feeding_asi' => $pickPolished('feeding_asi', $ped['feeding_asi'] ?? null),
+            'feeding_sufor' => $pickPolished('feeding_sufor', $ped['feeding_sufor'] ?? null),
+            'feeding_mpasi' => $pickPolished('feeding_mpasi', $ped['feeding_mpasi'] ?? null),
+            'feeding_family' => $pickPolished('feeding_family', $ped['feeding_family'] ?? null),
+            'dev_gross_motor' => $pickPolished('dev_gross_motor', $ped['dev_gross_motor'] ?? null),
+            'dev_fine_motor' => $pickPolished('dev_fine_motor', $ped['dev_fine_motor'] ?? null),
+            'dev_speech' => $pickPolished('dev_speech', $ped['dev_speech'] ?? null),
+            'dev_social' => $pickPolished('dev_social', $ped['dev_social'] ?? null),
+            'social_history' => $this->formatBulletLines($pickPolished('social_history', $detail?->social_history), '●   '),
+
+            'igd_ttv_bullets' => $igdTtv,
+            'ward_name' => $orDash($ped['ward_name'] ?? ($soapRecord->department ?: 'SERUNI')),
+            'ward_general_condition' => $orDash($ped['ward_general_condition'] ?? $detail?->general_condition),
+            'ward_gcs' => $orDash($ped['ward_gcs'] ?? $detail?->gcs),
+            'ward_illness_severity' => $orDash($ped['ward_illness_severity'] ?? null),
+            'ward_ttv_bullets' => $wardTtv,
+            'weight_kg' => $bbComma,
+            'height_cm' => $pbClean,
+            'head_circumference_cm' => $orDash($ped['head_circumference_cm'] ?? null),
+            'muac_cm' => $orDash($ped['muac_cm'] ?? null),
+            'ward_exam_head_neck' => $this->formatBulletLines($orDash($ped['ward_exam_head_neck'] ?? $detail?->exam_head_neck), '●   '),
+            'ward_exam_thorax' => $this->formatSlide5PhysicalExam('thorax', $orDash($ped['ward_exam_thorax'] ?? $detail?->exam_thorax)),
+            'ward_exam_abdomen' => $this->formatBulletLines($orDash($ped['ward_exam_abdomen'] ?? $detail?->exam_abdomen), '●   '),
+            'ward_exam_extremities' => $this->formatBulletLines($orDash($ped['ward_exam_extremities'] ?? $detail?->exam_extremities), '●   '),
+            'ward_exam_genitalia' => $this->formatBulletLines($orDash($ped['ward_exam_genitalia'] ?? null), '●   '),
+            'ward_exam_genitalia_detail' => $patientPhysicalExamNote,
+            'patient_physical_exam_note' => $patientPhysicalExamNote,
+            'physical_exam_image_note' => $hasPhysicalExamPhoto ? 'Foto Pemeriksaan Fisik Pasien' : 'Foto pemeriksaan fisik pasien belum diunggah.',
+
+            'pediatric_summary_banner' => $summaryBanner,
+            'bb_u_range' => (string) ($ped['bb_u_range_override'] ?? $calc['bb_u']['range']),
+            'bb_u_status' => (string) ($ped['bb_u_status_override'] ?? $calc['bb_u']['status']),
+            'pb_u_label' => (string) $calc['pb_u']['indicator'],
+            'pb_u_range' => (string) ($ped['pb_u_range_override'] ?? $calc['pb_u']['range']),
+            'pb_u_status' => (string) ($ped['pb_u_status_override'] ?? $calc['pb_u']['status']),
+            'bb_pb_label' => (string) $calc['bb_pb']['indicator'],
+            'bb_pb_range' => (string) ($ped['bb_pb_range_override'] ?? $calc['bb_pb']['range']),
+            'bb_pb_status' => (string) ($ped['bb_pb_status_override'] ?? $calc['bb_pb']['status']),
+
+            'lab_blood_impression_numbered' => $dlImpRaw !== '' ? $dlImpRaw : '-',
+            'lab_urine_impression_1' => $ulImp1 !== '' ? $ulImp1 : '-',
+            'lab_urine_impression_2' => $ulImp2 !== '' ? $ulImp2 : '-',
+            'urine_collection_method' => $orDash($ped['urine_collection_method'] ?? 'Diambil melalui kateter urin'),
+            'pediatric_problem_list' => $this->formatBulletLines($problemList, '●   '),
+
+            'plan_1_no' => $planVal(0, 'no', '1'),
+            'plan_1_problem' => $planVal(0, 'problem', $base['dx_complication_name'] !== '-' ? $base['dx_complication_name'] : $base['dx_primary_name']),
+            'plan_1_diagnostic' => $planVal(0, 'diagnostic', ''),
+            'plan_1_therapy' => $planVal(0, 'therapy', $base['dx_primary_ptx']),
+            'plan_1_monitoring' => $planVal(0, 'monitoring', $base['dx_primary_pmx']),
+            'plan_1_education' => $planVal(0, 'education', $base['dx_primary_edu']),
+
+            'plan_2_no' => $planVal(1, 'no', '2'),
+            'plan_2_problem' => $planVal(1, 'problem', $base['dx_primary_name']),
+            'plan_2_diagnostic' => $planVal(1, 'diagnostic', $base['dx_primary_pdx']),
+            'plan_2_therapy' => $planVal(1, 'therapy', $base['dx_primary_ptx']),
+            'plan_2_monitoring' => $planVal(1, 'monitoring', $base['dx_primary_pmx']),
+            'plan_2_education' => $planVal(1, 'education', $base['dx_primary_edu']),
+
+            'plan_3_no' => $planVal(2, 'no', '3'),
+            'plan_3_problem' => $planVal(2, 'problem', $base['dx_secondary_1_name']),
+            'plan_3_diagnostic' => $planVal(2, 'diagnostic', $base['dx_secondary_1_pdx']),
+            'plan_3_therapy' => $planVal(2, 'therapy', $base['dx_secondary_1_ptx']),
+            'plan_3_monitoring' => $planVal(2, 'monitoring', $base['dx_secondary_1_pmx']),
+            'plan_3_education' => $planVal(2, 'education', $base['dx_secondary_1_edu']),
+
+            'plan_4_no' => $planVal(3, 'no', ''),
+            'plan_4_problem' => $planVal(3, 'problem', ''),
+            'plan_4_diagnostic' => $planVal(3, 'diagnostic', ''),
+            'plan_4_therapy' => $planVal(3, 'therapy', ''),
+            'plan_4_monitoring' => $planVal(3, 'monitoring', ''),
+            'plan_4_education' => $planVal(3, 'education', ''),
+        ];
+    }
+
+    /**
+     * Split merged pediatric RPS text across Slide 2 and Slide 3 when long so font size stays readable.
+     *
+     * @return array{part1: string, part2: string}
+     */
+    protected function splitPediatricHpi(string $hpi): array
+    {
+        $clean = trim($hpi);
+        if ($clean === '' || $clean === '-') {
+            return ['part1' => '-', 'part2' => '-'];
+        }
+
+        $lines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $clean) ?: [])));
+        if (count($lines) === 1 && mb_strlen($clean) > 650) {
+            $sentences = array_values(array_filter(array_map('trim', preg_split('/(?<=[.!?])\s+/u', $clean) ?: [])));
+            if (count($sentences) > 1) {
+                $lines = $sentences;
+            }
+        }
+        if (count($lines) <= 1) {
+            return ['part1' => implode("\n", $lines), 'part2' => '-'];
+        }
+
+        $lineWeights = array_map(
+            static fn (string $line): int => max(1, (int) ceil(mb_strlen($line) / 105)),
+            $lines
+        );
+        $totalWeight = array_sum($lineWeights);
+
+        if (count($lines) <= 4 && $totalWeight <= 10) {
+            return ['part1' => implode("\n", $lines), 'part2' => '-'];
+        }
+
+        if ($totalWeight <= 12 && count($lines) <= 6) {
+            return ['part1' => implode("\n", $lines), 'part2' => '-'];
+        }
+
+        $targetWeight = (int) ceil($totalWeight / 2);
+        $acc = 0;
+        $splitIndex = 1;
+        foreach ($lineWeights as $idx => $weight) {
+            $acc += $weight;
+            $splitIndex = $idx + 1;
+            if ($acc >= $targetWeight) {
+                break;
+            }
+        }
+        $splitIndex = max(1, min(count($lines) - 1, $splitIndex));
+
+        return [
+            'part1' => implode("\n", array_slice($lines, 0, $splitIndex)),
+            'part2' => implode("\n", array_slice($lines, $splitIndex)),
+        ];
+    }
+
+    /**
+     * @return array{part1: string, part2: string}
+     */
+    protected function splitTextIntoTwoHalves(string $text): array
+    {
+        $clean = trim($text);
+        if ($clean === '' || $clean === '-') {
+            return ['part1' => '-', 'part2' => '-'];
+        }
+
+        $lines = array_values(array_filter(array_map('trim', preg_split('/\r\n|\r|\n/', $clean) ?: [])));
+        if (count($lines) <= 8) {
+            return ['part1' => implode("\n", $lines), 'part2' => '-'];
+        }
+
+        $half = (int) ceil(count($lines) / 2);
+
+        return [
+            'part1' => implode("\n", array_slice($lines, 0, $half)),
+            'part2' => implode("\n", array_slice($lines, $half)),
         ];
     }
 
@@ -1889,12 +2345,13 @@ class PptGeneratorService
             return;
         }
 
-        if (preg_match('/^\s*•\s+(.+)$/u', $text, $m)) {
+        if (preg_match('/^\s*[•●]\s+(.+)$/u', $text, $m)) {
             $targetPPr = $ensurePPr();
-            $isSubIndented = $inTable && str_starts_with($text, '  •');
+            $isSubIndented = $inTable && (str_starts_with($text, '  •') || str_starts_with($text, '  ●'));
             $marL = $isSubIndented ? 457200 : ($inTable ? 342900 : 457200);
             $indent = $isSubIndented ? -228600 : ($inTable ? -171450 : -228600);
-            $setBullet($targetPPr, '•', $marL, $indent);
+            $bulletChar = str_contains($text, '●') ? '●' : '•';
+            $setBullet($targetPPr, $bulletChar, $marL, $indent);
             $this->finalizePPrOrder($xpath, $targetPPr);
             $p->appendChild($targetPPr);
             $this->appendRunToParagraph($dom, $p, $rPr, $m[1]);
@@ -2043,7 +2500,7 @@ class PptGeneratorService
         string $text
     ): void {
         $isAlreadyBold = $rPr instanceof DOMElement && $rPr->getAttribute('b') === '1';
-        $pattern = '/^(Keluhan Utama\s*:|Riwayat Alergi\s*:|Riwayat Sosial\s*:|•\s+Keadaan Umum\b|•\s+GCS\b|A\/I\/C\/D\b|KU\s*:|RPS\s*:|RPD\s*:|Riwayat MRS\s*:|RPK\s*:|RPO\s*:|R\.\s*Alergi\s*:|R\.\s*Sosial\s*:|Keadaan Umum\s*:|GCS\s*:|TTV$|(?:Kepala \/ Leher|Thorax|Abdomen|Ekstremitas)(?=\s*→|\s*$)|Lab darah(?:\s*\(lanjutan\))?:|Darah Lengkap\s*:|Kimia Darah\s*:|Lab Urine\s*:|EKG\s*:|CXR:)(.*)$/u';
+        $pattern = '/^(Keluhan Utama\s*:|Riwayat Penyakit Sekarang\s*:|Riwayat Alergi\s*:|Riwayat Sosial\s*:|•\s+Keadaan Umum\b|•\s+GCS\b|A\/I\/C\/D\b|KU\s*:|RPS\s*:|RPD\s*:|Riwayat MRS\s*:|RPK\s*:|RPO\s*:|R\.\s*Alergi\s*:|R\.\s*Sosial\s*:|Keadaan Umum\s*:|Kesadaran\s*:|Keadaan Sakit\s*:|GCS\s*:|TTV$|(?:Kepala \/ Leher|Thorax|Abdomen|Ekstremitas)(?=\s*→|\s*$)|Lab darah(?:\s*\(lanjutan\))?:|Darah Lengkap\s*:|Kimia Darah\s*:|Lab Urine\s*:|EKG\s*:|CXR:|ASI\s*:|Susu Formula \(SUFOR\)\s*:|MPASI\s*:|Makanan keluarga\s*:|Motorik kasar\s*:|Motorik halus\s*:|Kemampuan berbicara\s*:|Kemampuan sosial\s*:|BB\/U\s*:|PB\/U\s*:|TB\/U\s*:|BB\/PB\s*:|BB\/TB\s*:|IMT\/U\s*:|Kesan\s*:|Metode pengambilan spesimen urine\s*:|Foto thorax[^\n:]*)(.*)$/u';
 
         if (! $isAlreadyBold && preg_match($pattern, $text, $m)) {
             $boldRPr = $rPr ? $rPr->cloneNode(true) : $dom->createElementNS(self::NS_A, 'a:rPr');
@@ -2719,10 +3176,17 @@ class PptGeneratorService
                 }
             }
 
+            $latinNode = $xpath->query('.//a:latin[@typeface]', $dom)->item(0);
+            $typeface = $latinNode instanceof DOMElement ? trim($latinNode->getAttribute('typeface')) : 'Arial';
+            $fontFamily = str_contains(strtolower($typeface), 'times')
+                ? "'Times New Roman', Times, serif"
+                : 'Arial, Helvetica, sans-serif';
+
             $slides[] = [
                 'number' => $index + 1,
                 'label' => $label ?: ('Slide '.($index + 1)),
                 'bg' => $slideBg,
+                'font_family' => $fontFamily,
                 'elements' => $elements,
             ];
         }
@@ -2787,6 +3251,10 @@ class PptGeneratorService
         $lnNode = $xpath->query('./p:spPr/a:ln/a:solidFill/a:srgbClr', $sp)->item(0);
         $border = $lnNode instanceof DOMElement ? ('#'.$lnNode->getAttribute('val')) : null;
 
+        $bodyPr = $xpath->query('./p:txBody/a:bodyPr', $sp)->item(0);
+        $anchor = $bodyPr instanceof DOMElement ? $bodyPr->getAttribute('anchor') : '';
+        $valign = $anchor === 'ctr' ? 'middle' : 'top';
+
         $paragraphs = $this->extractPreviewParagraphs($xpath, $sp);
         if ($paragraphs === [] && $bg === null && $border === null) {
             return null;
@@ -2800,6 +3268,7 @@ class PptGeneratorService
             'height' => round(($h / $canvasH) * 100, 2),
             'bg' => $bg,
             'border' => $border,
+            'valign' => $valign,
             'paragraphs' => $paragraphs,
         ];
     }
@@ -2974,11 +3443,11 @@ class PptGeneratorService
                     $indentLeftPt = 20.0;
                     $markerWidthPt = 14.0;
                     $displayRuns = $this->stripPrefixFromRuns($runs, '/^\s*○\s+/u');
-                } elseif (preg_match('/^(\s*)•\s+(.+)$/u', $text, $m)) {
-                    $listMarker = '•';
+                } elseif (preg_match('/^(\s*)[•●]\s+(.+)$/u', $text, $m)) {
+                    $listMarker = str_contains($text, '●') ? '●' : '•';
                     $indentLeftPt = strlen($m[1]) >= 2 ? 12.0 : 0.0;
                     $markerWidthPt = 14.0;
-                    $displayRuns = $this->stripPrefixFromRuns($runs, '/^\s*•\s+/u');
+                    $displayRuns = $this->stripPrefixFromRuns($runs, '/^\s*[•●]\s+/u');
                 } elseif (preg_match('/^(\s*)-\s+(.+)$/u', $text, $m)) {
                     $listMarker = '-';
                     $indentLeftPt = 12.0;
@@ -3129,6 +3598,114 @@ class PptGeneratorService
         ];
     }
 
+    public function buildSamplePediatricPlaceholders(): array
+    {
+        $calc = $this->whoChartService->calculate('L', 0, 7, 14, 8.5, 70.0);
+
+        return array_merge($this->buildSamplePlaceholders(), [
+            'pediatric_case_title' => 'Kasus 1',
+            'patient_name' => 'An. A.J.K',
+            'pediatric_age_dob' => '7 bulan 14 hari / 28 April 2026',
+            'gender' => 'Laki-laki',
+            'patient_address' => 'KAPAS LOR 2 NO.27.',
+            'mother_name' => 'Ny. S.M',
+            'mother_age' => '36 tahun',
+            'mother_education' => 'SMP',
+            'mother_occupation' => 'IRT',
+            'father_name' => 'Tn. R',
+            'father_age' => '36 tahun',
+            'father_education' => 'SMP',
+            'father_occupation' => 'Teknisi AC',
+            'chief_complaint' => 'BAB cair',
+            'anamnesis_type' => 'Heteroanamnesis (Ibu & ayah pasien)',
+            'hpi_pediatric_1' => "• Pasien datang ke IGD RSMS diantar oleh ibu dengan keluhan bab cair sejak 4 jam SMRS, dengan frekuensi BAB sebanyak 7 kali. Konsistensi feses cair, disertai lendir (+) dan ampas (+), tanpa disertai darah (-).\n• Keluhan disertai demam yang dirasakan ibu sejak pagi hari di rumah (4 jam SMRS), tetapi suhu tubuh belum sempat diukur. Saat tiba di IGD, suhu pasien terukur sebesar 39,5°C. Riwayat kejang selama demam disangkal.\n• Selain itu, pasien mengalami muntah sebanyak 3 kali sejak 4 jam SMRS. Muntahan berupa cairan berwarna putih menyerupai susu, tanpa campuran makanan, lendir, maupun darah.\n• Riwayat konsumsi makanan baru maupun pergantian susu formula dalam waktu dekat disangkal.\n• Ibu pasien menyatakan bahwa pasien mulai tampak lemas sejak pukul 09.00. Menjelang keberangkatan ke IGD, pasien tampak semakin lemas, namun masih memberikan respons saat diajak berkomunikasi.",
+            'hpi_pediatric_2' => "• Sejak mengalami keluhan, nafsu makan dan minum pasien mengalami penurunan. Pasien menjadi lebih rewel dan sulit diberikan asupan karena sering muntah.\n• Frekuensi dan volume BAK selama sakit sulit dinilai karena popok pasien bercampur dengan feses. Namun, menurut ibu, popok terasa lebih ringan dibandingkan biasanya, sehingga dicurigai terdapat penurunan jumlah urine.\n• Keluhan penyerta berupa batuk, pilek, sesak napas, keluarnya sekret dari telinga, dan ruam pada kulit disangkal.",
+            'pmh_allergy_pediatric' => "• Riwayat keluhan serupa sebelumnya disangkal.\n• Riwayat alergi makanan dan obat-obatan disangkal.",
+            'medications' => 'Sekitar 3,5 jam SMRS, pasien sempat dibawa berobat ke klinik dan mendapatkan terapi berupa obat puyer dan sirup. Obat telah diberikan sebanyak 1 kali, tetapi belum menunjukkan perbaikan.',
+            'family_history' => "• Riwayat anggota keluarga dengan keluhan serupa disangkal.\n• Riwayat penyakit kronis maupun penyakit infeksi menahun dalam keluarga, seperti tuberkulosis (TB), disangkal.",
+            'hospitalization_surgery_history' => "• Riwayat menjalani rawat inap (MRS) disangkal.\n• Riwayat tindakan operasi sebelumnya disangkal.",
+            'immunization_history' => 'Menurut keterangan Ibu pasien, pasien hanya diberikan imunisasi hepatitis B saat lahir. Imunisasi lainnya tidak dilakukan karena ibu khawatir anaknya akan sakit setelah imunisasi.',
+            'prenatal_history' => 'Ibu pasien rutin kontrol ANC di puskesmas, rutin minum vitamin selama kehamilan. Tidak ada riwayat hipertensi, diabetes melitus, maupun anemia selama kehamilan.',
+            'natal_history' => 'Pasien lahir secara spontan pervaginam di bidan pada usia kehamilan 38–39 minggu, dengan berat badan lahir (BBL) 3.000 gram dan panjang badan lahir (PBL) 50 cm. Segera setelah dilahirkan, pasien langsung menangis kuat.',
+            'neonatal_history' => 'Kebiruan (-), Kuning (-), perawatan NICU (-).',
+            'feeding_asi' => 'Pasien mendapatkan ASI sejak lahir hingga usia 1 hari (on demand). Pemberian ASI dihentikan karena produksi ASI ibu tidak keluar.',
+            'feeding_sufor' => 'Pasien mendapatkan susu formula sejak lahir hingga saat ini (on demand), volume sekitar 120 mL per botol dan takaran 3 sendok susu.',
+            'feeding_mpasi' => 'MPASI mulai diberikan sejak usia 6 bulan hingga saat ini, frekuensi 2 kali sehari sekitar 2 sendok makan berupa bubur tim dan bubur instan.',
+            'feeding_family' => 'Pasien belum mendapatkan makanan keluarga.',
+            'dev_gross_motor' => 'Saat ini pasien sudah mampu merangkak dan berdiri dengan berpegangan pada benda di sekitarnya.',
+            'dev_fine_motor' => 'Pasien mampu menggenggam benda menggunakan kedua tangannya.',
+            'dev_speech' => 'Pasien sudah mampu mengucapkan beberapa suku kata sederhana, seperti “ma”, “pa”, dan “mba”.',
+            'dev_social' => 'Pasien mampu menoleh ketika dipanggil serta menunjukkan respons sosial berupa tersenyum.',
+            'social_history' => "• Pasien merupakan anak ketiga dari tiga bersaudara.\n• Pasien tinggal bersama kedua orang tua dan dua kakaknya dalam satu rumah.\n• Kondisi tempat tinggal: Rumah memiliki ventilasi dan pencahayaan matahari yang cukup.\n• Sumber air minum: Berasal dari PDAM.",
+            'general_condition' => 'Lemah',
+            'gcs' => 'GCS E3V2M4 (9)',
+            'igd_ttv_bullets' => "• Suhu : 39.5 C (aksila)\n• HR : 180 x/menit, reguler, kuat angkat\n• RR : 34x/menit, reguler\n• SpO2 : 87 % free air → 96 % dengan simple mask",
+            'exam_head_neck' => "• A/I/C/D : -/-/-/+\n• Mata : cowong (+/+), edema palpebra -/-, sekret -/-\n• Pernapasan cuping hidung (+)",
+            'exam_thorax' => "•   Cor\n    ○   I : Abnormalitas dinding dada (-), ictus cordis tidak tampak\n    ○   P : Ictus cordis tidak teraba\n    ○   P : Pembesaran batas jantung (-)\n    ○   A : S1/S2 tunggal, murmur (-), gallop (-)\n•   Pulmo\n    ○   I : Gerak dinding dada simetris, retraksi dinding dada (+/+)\n    ○   P : Fremitus raba simetris D/S, fremitus suara simetris D/S\n    ○   P : Sonor/sonor\n    ○   A : Vesikuler/vesikuler +/+, rhonki -/- , wheezing -/-",
+            'exam_abdomen' => "• I : Distensi abdomen (-), simetris (+)\n• A : Bising usus meningkat\n• P (Perkusi) : Timpani (+)\n• P (Palpasi) : Soefl (+), Turgor kulit menurun (+)",
+            'exam_extremities' => "• Ekstremitas atas : Akral hangat kering merah, CRT > 2 detik, edema (-/-)\n• Ekstremitas bawah : Akral hangat kering merah, CRT > 2 detik, edema (-/-)",
+            'ward_name' => 'SERUNI',
+            'ward_general_condition' => 'Baik',
+            'ward_gcs' => 'Compos Mentis pGCS E4V5M6 (15)',
+            'ward_illness_severity' => 'Sedang',
+            'ward_ttv_bullets' => "• TD : 90/55 mmHg (lengan kanan)\n• Suhu : 37.9 C (aksila)\n• Nadi : 126x/menit, reguler, kuat angkat, arteri radialis dextra\n• RR : 38x/menit, reguler, tidak ada penggunaan otot bantu napas\n• SpO2 : 98% free air",
+            'weight_kg' => '8.5',
+            'height_cm' => '70',
+            'head_circumference_cm' => '45',
+            'muac_cm' => '17',
+            'ward_exam_head_neck' => "• A/I/C/D : -/-/-/-\n• Mata : cowong (+/+), edema palpebra -/-, sekret -/-\n• Mukosa bibir kering (-), sianosis (-), pucat (-)\n• Faring hiperemi (-), nyeri (-), Tonsil T1/T1",
+            'ward_exam_thorax' => "•   Cor\n    ○   I : Abnormalitas dinding dada (-), ictus cordis tidak tampak\n    ○   A : S1/S2 tunggal, murmur (-), gallop (-)\n•   Pulmo\n    ○   I : Gerak dinding dada simetris, retraksi dinding dada (-/-)\n    ○   A : Vesikuler/vesikuler +/+, rhonki -/-, wheezing -/-",
+            'ward_exam_abdomen' => "• I : Distensi abdomen (-), simetris (+)\n• A : Bising usus meningkat 37 x/menit (+)\n• P (Perkusi) : Timpani (+), asites (-)\n• P (Palpasi) : Soefl (+), turgor kulit menurun (-)",
+            'ward_exam_extremities' => "• Ekstremitas atas : Akral hangat kering merah, CRT <2 detik, edema (-/-)\n• Ekstremitas bawah : Akral hangat kering merah, CRT <2 detik, edema (-/-)",
+            'ward_exam_genitalia' => "• Pasien terpasang kateter urine.\n• Tampak ekskoriasi pada orifisium uretra eksternum.",
+            'ward_exam_genitalia_detail' => 'Tampak kateter urin terpasang melalui orifisium uretra eksternum. Tampak kemerahan (eritema) disertai lesi lecet superfisial pada area sekitar orifisium uretra eksternum, tanpa disertai edema.',
+            'patient_physical_exam_note' => 'Tampak kateter urin terpasang melalui orifisium uretra eksternum. Tampak kemerahan (eritema) disertai lesi lecet superfisial pada area sekitar orifisium uretra eksternum, tanpa disertai edema.',
+            'physical_exam_image_note' => 'Foto Pemeriksaan Fisik Pasien',
+            'pediatric_summary_banner' => 'An. A. J. K. / 7 bulan 14 hari / Laki-laki / BB 8,5 kg / PB 70 cm',
+            'bb_u_range' => (string) $calc['bb_u']['range'],
+            'bb_u_status' => (string) $calc['bb_u']['status'],
+            'pb_u_label' => (string) $calc['pb_u']['indicator'],
+            'pb_u_range' => (string) $calc['pb_u']['range'],
+            'pb_u_status' => (string) $calc['pb_u']['status'],
+            'bb_pb_label' => (string) $calc['bb_pb']['indicator'],
+            'bb_pb_range' => (string) $calc['bb_pb']['range'],
+            'bb_pb_status' => (string) $calc['bb_pb']['status'],
+            'lab_blood_impression_numbered' => "1. Eosinofil 0,2% — rendah: Eosinopenia relatif.\n2. Neutrofil 66,6% — tinggi: Neutrofilia relatif.\n3. Limfosit 23,0% — rendah: Limfopenia relatif.\n4. Monosit 10,2% — tinggi: Monositosis relatif.\n5. Monosit# 0,97 × 10³/µL — tinggi: Monositosis absolut.\n6. Glukosa darah 151 mg/dL — tinggi: Hiperglikemia.\n7. Natrium 155 mmol/L — tinggi: Hipernatremia.",
+            'lab_urine_impression_1' => "1. Warna urine kuning tua keruh — abnormal.\n2. Berat jenis 1,036 — tinggi: Urine pekat (dehidrasi).\n3. Protein urine 2+ — positif: Proteinuria.\n4. Eritrosit urine 1+ — positif: Hematuria.\n5. Kreatinin urine 50 mg/dL — rendah.\n6. Leukosit sedimen 139,6/µL — tinggi: Leukosituria.",
+            'lab_urine_impression_2' => "1. Silinder 32,20/µL — tinggi: Silindruria.\n2. Silinder hialin 14,39/µL — tinggi.\n3. Silinder patologis 17,81/µL — tinggi.\n4. Bakteri 5.179,3/µL — tinggi: Bakteriuria.\n5. Jamur 2,5/µL — tinggi.\n6. Lendir 1,1/µL — tinggi.",
+            'urine_collection_method' => 'Diambil melalui kateter urin',
+            'cxr_findings' => "Foto thorax AP\n1. Cor: bentuk dan ukuran tampak normal\n2. Pulmo: Tampak infiltrat di parahilar kanan kiri dan suprahilar kiri, tampak peningkatan bronchovascular pattern di kedua paru.\n3. Trachea kesan di tengah.\n4. Sudut sinus costophrenicus tampak tajam.\nKesan: Bronkopneumonia",
+            'pediatric_problem_list' => "• BAB cair\n• Muntah\n• Demam\n• Dehidrasi berat\n• DL → hiperglikemia, hipernatremia\n• UL 1 → Warna urine kuning tua keruh, Protein urine 2+, Eritrosit urine 1+, Leukosit sedimen 139,6/µL, Bakteri 5.179,3/µL",
+            'diagnosis' => 'Gastroenteritis Akut',
+            'secondary_diagnoses' => 'Bakteriuria susp. Infeksi saluran kemih',
+            'complication_diagnoses' => 'Dehidrasi Berat',
+            'plan_1_no' => '1',
+            'plan_1_problem' => 'Dehidrasi berat',
+            'plan_1_diagnostic' => '',
+            'plan_1_therapy' => "Inf. Ringer laktat 100ml/kgBB usia < 12 bulan:\n- 30ml/kgBB dalam 1 jam pertama → 255ml dalam 1 jam\n- Dilanjutkan 70ml/kgBB dalam 5 jam → 595 ml dalam 5 jam\n- Berikan oralit sekitar 5 mL/kgBB/jam segera setelah anak mampu minum.\n- Evaluasi ulang setelah 6 jam pada bayi.",
+            'plan_1_monitoring' => "• Jika denyut nadi radial masih sangat lemah atau tidak teraba, pemberian 30 mL/kgBB pertama dapat diulang satu kali.\n• Lakukan penilaian ulang kondisi anak setiap 1–2 jam.\n• Pantau tanda-tanda dehidrasi.\n• Pantau keseimbangan cairan (input dan output).",
+            'plan_1_education' => "• Jelaskan kondisi pasien dan tujuan terapi kepada orang tua pasien.\n• Segera laporkan jika keluhan memberat.",
+            'plan_2_no' => '2',
+            'plan_2_problem' => 'Gastroenteritis Akut',
+            'plan_2_diagnostic' => '- Feses lengkap',
+            'plan_2_therapy' => "Zinc tablet 20 mg 1x1 diberikan selama 10 hari.\n\nInjeksi Ondansetron 0,8 mg IV → (0,1 mg/kgBB/dosis) setiap 12 jam.\n\nInjeksi Paracetamol 90 mg IV → (10-15 mg/kgBB/dosis) diulang tiap 4–6 jam bila demam.",
+            'plan_2_monitoring' => "• Pantau keluhan, kesadaran, dan TTV.\n• Pantau respon terhadap terapi.\n• Evaluasi status hidrasi dan respons terhadap terapi rehidrasi.",
+            'plan_2_education' => "• Jelaskan kondisi pasien dan tujuan terapi kepada orang tua pasien.\n• Anjurkan pemberian ASI/susu dan makanan sesuai usia secara bertahap.\n• Ajarkan menjaga kebersihan tangan, makanan, dan minuman.",
+            'plan_3_no' => '3',
+            'plan_3_problem' => 'Bakteriuria susp. ISK',
+            'plan_3_diagnostic' => "UL serial\nKultur urine",
+            'plan_3_therapy' => "Inj. Ceftriaxone 425 mg IV → (50-100 mg/kgBB/dosis) setiap 12 jam.\n\nPertimbangkan pelepasan kateter",
+            'plan_3_monitoring' => "• Pantau keluhan, kesadaran, suhu tubuh, dan TTV.\n• Pantau frekuensi, volume, warna, dan karakteristik urine.\n• Pantau keseimbangan cairan dan produksi urine.\n• Evaluasi ulang urinalisis dan fungsi ginjal.",
+            'plan_3_education' => "• Anjurkan pemenuhan kebutuhan cairan sesuai kondisi pasien.\n• Jaga kebersihan area genital dan perawatan kateter.\n• Segera laporkan apabila urine semakin merah atau demam menetap.",
+            'plan_4_no' => '4.',
+            'plan_4_problem' => 'Ekskoriasi pada orifisium uretra eksternum',
+            'plan_4_diagnostic' => '',
+            'plan_4_therapy' => "Bersihkan area luka menggunakan NaCl 0,9% atau air bersih secara perlahan.\n\nKeringkan dengan kasa steril secara lembut, hindari menggosok area luka.",
+            'plan_4_monitoring' => '',
+            'plan_4_education' => '',
+        ]);
+    }
+
     public function previewTemplateWithSampleData(PptTemplate $template, bool $rawMode = false): array
     {
         $templateAbsPath = Storage::disk('local')->path($template->file_path);
@@ -3147,12 +3724,30 @@ class PptGeneratorService
 
         $tempPptx = $tempDir.'/sample_preview.pptx';
         $sampleImages = [];
+        $isPediatric = $template->slide_count === 24 || str_contains((string) $template->file_path, 'pediatri');
+
+        if ($isPediatric) {
+            $chartPaths = $this->whoChartService->renderChartImages($tempDir, 'L', 0, 7, 14, 8.5, 70.0);
+            $sampleImages[] = ['path' => $chartPaths['bb_u'], 'caption' => 'WHO BB/U', 'slot' => 'who_bb_u_chart'];
+            $sampleImages[] = ['path' => $chartPaths['pb_u'], 'caption' => 'WHO PB/U', 'slot' => 'who_pb_u_chart'];
+            $sampleImages[] = ['path' => $chartPaths['bb_pb'], 'caption' => 'WHO BB/PB', 'slot' => 'who_bb_pb_chart'];
+        }
 
         if (function_exists('imagecreatetruecolor')) {
-            foreach ([
-                'ekg_image' => 'CONTOH GAMBAR EKG IGD',
-                'cxr_image' => 'CONTOH GAMBAR CXR IGD',
-            ] as $slot => $label) {
+            $sampleImageSlots = $isPediatric
+                ? [
+                    'physical_exam_image' => 'CONTOH FOTO PEMERIKSAAN FISIK',
+                    'lab_blood_image' => 'CONTOH TABEL LAB DL',
+                    'lab_urine_image' => 'CONTOH TABEL LAB UL 1',
+                    'lab_urine_image_2' => 'CONTOH TABEL LAB UL 2',
+                    'cxr_image' => 'CONTOH FOTO THORAX AP',
+                ]
+                : [
+                    'ekg_image' => 'CONTOH GAMBAR EKG IGD',
+                    'cxr_image' => 'CONTOH GAMBAR CXR IGD',
+                ];
+
+            foreach ($sampleImageSlots as $slot => $label) {
                 $imgPath = $tempDir.'/'.$slot.'.png';
                 $img = imagecreatetruecolor(640, 440);
                 $bg = imagecolorallocate($img, 241, 245, 249);
@@ -3168,7 +3763,10 @@ class PptGeneratorService
         }
 
         try {
-            $this->generateFromData($templateAbsPath, $tempPptx, $this->buildSamplePlaceholders(), $sampleImages);
+            $placeholders = $isPediatric
+                ? $this->buildSamplePediatricPlaceholders()
+                : $this->buildSamplePlaceholders();
+            $this->generateFromData($templateAbsPath, $tempPptx, $placeholders, $sampleImages);
 
             return $this->extractPreviewSlides($tempPptx);
         } finally {

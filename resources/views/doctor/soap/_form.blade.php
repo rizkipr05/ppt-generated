@@ -10,9 +10,82 @@
     $hasExtraApInitial = (bool) ($detail?->complication_diagnoses || $detail?->differential_diagnosis || $detail?->temporary_problem_list || $detail?->permanent_problem_list || $detail?->monitoring_plan || $detail?->education || $detail?->follow_up_plan || ($mr['dx_secondary_1']['name'] ?? null) || ($mr['dx_complication']['name'] ?? null));
     $templateList = $templates ?? collect();
     $templateExamSlotMap = $templateList->mapWithKeys(fn ($tpl): array => [
-        (string) $tpl->id => ($tpl->slide_count >= 15 || str_contains((string) $tpl->file_path, '15')),
+        (string) $tpl->id => ($tpl->slide_count >= 15 && $tpl->slide_count !== 24 && ! str_contains((string) $tpl->file_path, 'pediatri')),
+    ])->all();
+    $templatePediatricMap = $templateList->mapWithKeys(fn ($tpl): array => [
+        (string) $tpl->id => ($tpl->slide_count === 24 || str_contains((string) $tpl->file_path, 'pediatri')),
     ])->all();
     $activeTemplateId = (string) old('preferred_ppt_template_id', ($selectedTemplate?->id ?? $selectedTemplateId ?? $templateList->firstWhere('is_active', true)?->id ?? $templateList->first()?->id ?? ''));
+    $savedPed = is_array($mr['pediatric'] ?? null) ? $mr['pediatric'] : [];
+    $savedPedPlans = is_array($savedPed['plans'] ?? null) ? $savedPed['plans'] : [];
+    $initialPedPlans = [];
+    for ($pi = 0; $pi < 4; $pi++) {
+        $row = is_array($savedPedPlans[$pi] ?? null) ? $savedPedPlans[$pi] : [];
+        $initialPedPlans[] = [
+            'no' => (string) old("morning_report_structured.pediatric.plans.{$pi}.no", $row['no'] ?? (string) ($pi + 1)),
+            'problem' => (string) old("morning_report_structured.pediatric.plans.{$pi}.problem", $row['problem'] ?? ''),
+            'diagnostic' => (string) old("morning_report_structured.pediatric.plans.{$pi}.diagnostic", $row['diagnostic'] ?? ''),
+            'therapy' => (string) old("morning_report_structured.pediatric.plans.{$pi}.therapy", $row['therapy'] ?? ''),
+            'monitoring' => (string) old("morning_report_structured.pediatric.plans.{$pi}.monitoring", $row['monitoring'] ?? ''),
+            'education' => (string) old("morning_report_structured.pediatric.plans.{$pi}.education", $row['education'] ?? ''),
+        ];
+    }
+    $pedDobDefault = old('new_patient_dob', $soapRecord?->patient?->date_of_birth?->format('Y-m-d') ?? '');
+    $initialPed = [
+        'case_title' => (string) old('morning_report_structured.pediatric.case_title', $savedPed['case_title'] ?? 'Kasus 1'),
+        'dob' => (string) $pedDobDefault,
+        'age_years' => (string) old('morning_report_structured.pediatric.age_years', $savedPed['age_years'] ?? ''),
+        'age_months' => (string) old('morning_report_structured.pediatric.age_months', $savedPed['age_months'] ?? ''),
+        'age_days' => (string) old('morning_report_structured.pediatric.age_days', $savedPed['age_days'] ?? ''),
+        'mother_name' => (string) old('morning_report_structured.pediatric.mother_name', $savedPed['mother_name'] ?? ''),
+        'mother_age' => (string) old('morning_report_structured.pediatric.mother_age', $savedPed['mother_age'] ?? ''),
+        'mother_education' => (string) old('morning_report_structured.pediatric.mother_education', $savedPed['mother_education'] ?? ''),
+        'mother_occupation' => (string) old('morning_report_structured.pediatric.mother_occupation', $savedPed['mother_occupation'] ?? ''),
+        'father_name' => (string) old('morning_report_structured.pediatric.father_name', $savedPed['father_name'] ?? ''),
+        'father_age' => (string) old('morning_report_structured.pediatric.father_age', $savedPed['father_age'] ?? ''),
+        'father_education' => (string) old('morning_report_structured.pediatric.father_education', $savedPed['father_education'] ?? ''),
+        'father_occupation' => (string) old('morning_report_structured.pediatric.father_occupation', $savedPed['father_occupation'] ?? ''),
+        'hpi_part_1' => (string) old('morning_report_structured.pediatric.hpi_part_1', $savedPed['hpi_part_1'] ?? ''),
+        'hpi_part_2' => (string) old('morning_report_structured.pediatric.hpi_part_2', $savedPed['hpi_part_2'] ?? ''),
+        'immunization_history' => (string) old('morning_report_structured.pediatric.immunization_history', $savedPed['immunization_history'] ?? ''),
+        'prenatal_history' => (string) old('morning_report_structured.pediatric.prenatal_history', $savedPed['prenatal_history'] ?? ''),
+        'natal_history' => (string) old('morning_report_structured.pediatric.natal_history', $savedPed['natal_history'] ?? ''),
+        'neonatal_history' => (string) old('morning_report_structured.pediatric.neonatal_history', $savedPed['neonatal_history'] ?? ''),
+        'feeding_asi' => (string) old('morning_report_structured.pediatric.feeding_asi', $savedPed['feeding_asi'] ?? ''),
+        'feeding_sufor' => (string) old('morning_report_structured.pediatric.feeding_sufor', $savedPed['feeding_sufor'] ?? ''),
+        'feeding_mpasi' => (string) old('morning_report_structured.pediatric.feeding_mpasi', $savedPed['feeding_mpasi'] ?? ''),
+        'feeding_family' => (string) old('morning_report_structured.pediatric.feeding_family', $savedPed['feeding_family'] ?? ''),
+        'dev_gross_motor' => (string) old('morning_report_structured.pediatric.dev_gross_motor', $savedPed['dev_gross_motor'] ?? ''),
+        'dev_fine_motor' => (string) old('morning_report_structured.pediatric.dev_fine_motor', $savedPed['dev_fine_motor'] ?? ''),
+        'dev_speech' => (string) old('morning_report_structured.pediatric.dev_speech', $savedPed['dev_speech'] ?? ''),
+        'dev_social' => (string) old('morning_report_structured.pediatric.dev_social', $savedPed['dev_social'] ?? ''),
+        'igd_hr_auscultation' => (string) old('morning_report_structured.pediatric.igd_hr_auscultation', $savedPed['igd_hr_auscultation'] ?? ''),
+        'ward_name' => (string) old('morning_report_structured.pediatric.ward_name', $savedPed['ward_name'] ?? 'SERUNI'),
+        'ward_general_condition' => (string) old('morning_report_structured.pediatric.ward_general_condition', $savedPed['ward_general_condition'] ?? ''),
+        'ward_gcs' => (string) old('morning_report_structured.pediatric.ward_gcs', $savedPed['ward_gcs'] ?? ''),
+        'ward_illness_severity' => (string) old('morning_report_structured.pediatric.ward_illness_severity', $savedPed['ward_illness_severity'] ?? ''),
+        'ward_bp' => (string) old('morning_report_structured.pediatric.ward_bp', $savedPed['ward_bp'] ?? ''),
+        'ward_temp' => (string) old('morning_report_structured.pediatric.ward_temp', $savedPed['ward_temp'] ?? ''),
+        'ward_hr' => (string) old('morning_report_structured.pediatric.ward_hr', $savedPed['ward_hr'] ?? ''),
+        'ward_rr' => (string) old('morning_report_structured.pediatric.ward_rr', $savedPed['ward_rr'] ?? ''),
+        'ward_spo2' => (string) old('morning_report_structured.pediatric.ward_spo2', $savedPed['ward_spo2'] ?? ''),
+        'weight_kg' => (string) old('morning_report_structured.pediatric.weight_kg', $savedPed['weight_kg'] ?? ''),
+        'height_cm' => (string) old('morning_report_structured.pediatric.height_cm', $savedPed['height_cm'] ?? ''),
+        'head_circumference_cm' => (string) old('morning_report_structured.pediatric.head_circumference_cm', $savedPed['head_circumference_cm'] ?? ''),
+        'muac_cm' => (string) old('morning_report_structured.pediatric.muac_cm', $savedPed['muac_cm'] ?? ''),
+        'ward_exam_head_neck' => (string) old('morning_report_structured.pediatric.ward_exam_head_neck', $savedPed['ward_exam_head_neck'] ?? ''),
+        'ward_exam_thorax' => (string) old('morning_report_structured.pediatric.ward_exam_thorax', $savedPed['ward_exam_thorax'] ?? ''),
+        'ward_exam_abdomen' => (string) old('morning_report_structured.pediatric.ward_exam_abdomen', $savedPed['ward_exam_abdomen'] ?? ''),
+        'ward_exam_extremities' => (string) old('morning_report_structured.pediatric.ward_exam_extremities', $savedPed['ward_exam_extremities'] ?? ''),
+        'ward_exam_genitalia' => (string) old('morning_report_structured.pediatric.ward_exam_genitalia', $savedPed['ward_exam_genitalia'] ?? ''),
+        'patient_physical_exam_note' => (string) old('morning_report_structured.pediatric.patient_physical_exam_note', $savedPed['patient_physical_exam_note'] ?? ($savedPed['ward_exam_genitalia_detail'] ?? '')),
+        'lab_blood_impression_numbered' => (string) old('morning_report_structured.pediatric.lab_blood_impression_numbered', $savedPed['lab_blood_impression_numbered'] ?? ''),
+        'lab_urine_impression_1' => (string) old('morning_report_structured.pediatric.lab_urine_impression_1', $savedPed['lab_urine_impression_1'] ?? ''),
+        'lab_urine_impression_2' => (string) old('morning_report_structured.pediatric.lab_urine_impression_2', $savedPed['lab_urine_impression_2'] ?? ''),
+        'urine_collection_method' => (string) old('morning_report_structured.pediatric.urine_collection_method', $savedPed['urine_collection_method'] ?? 'Diambil melalui kateter urin'),
+        'problem_list' => (string) old('morning_report_structured.pediatric.problem_list', $savedPed['problem_list'] ?? ''),
+        'plans' => $initialPedPlans,
+    ];
     $buildDxInitial = static function (string $key, array $fallback = []) use ($mr): array {
         $saved = is_array($mr[$key] ?? null) ? $mr[$key] : [];
 
@@ -33,8 +106,12 @@
         'monitoring_plan' => (string) old('monitoring_plan', $detail?->monitoring_plan ?? ($mr['dx_primary']['pmx'] ?? '')),
         'education' => (string) old('education', $detail?->education ?? ($mr['dx_primary']['education'] ?? '')),
         'medication_plan' => (string) old('medication_plan', $detail?->medication_plan ?? ($mr['medication_plan'] ?? '')),
-        'secondary_diagnoses' => (string) old('secondary_diagnoses', $detail?->secondary_diagnoses ?? ''),
-        'complication_diagnoses' => (string) old('complication_diagnoses', $detail?->complication_diagnoses ?? ''),
+        'secondary_diagnoses' => (string) old('secondary_diagnoses', $detail?->secondary_diagnoses ?: implode('; ', array_filter([
+            $mr['dx_secondary_1']['name'] ?? '',
+            $mr['dx_secondary_2']['name'] ?? '',
+            $mr['dx_secondary_3']['name'] ?? '',
+        ]))),
+        'complication_diagnoses' => (string) old('complication_diagnoses', $detail?->complication_diagnoses ?: ($mr['dx_complication']['name'] ?? '')),
         'differential_diagnosis' => (string) old('differential_diagnosis', $detail?->differential_diagnosis ?? ($mr['differential_diagnosis'] ?? '')),
         'follow_up_plan' => (string) old('follow_up_plan', $detail?->follow_up_plan ?? ''),
         'dx_primary' => $buildDxInitial('dx_primary', [
@@ -61,7 +138,15 @@
         'cxr_findings' => (string) old('cxr_findings', $detail?->cxr_findings ?? ''),
         'supporting_examination' => (string) old('supporting_examination', $detail?->supporting_examination ?? ''),
     ];
+    $existingPhysicalExamAttachment = $soapRecord?->attachments?->firstWhere('attachment_type', 'physical_exam_image');
+    $existingPhysicalExamImageUrl = ($existingPhysicalExamAttachment && \Illuminate\Support\Facades\Storage::disk('local')->exists($existingPhysicalExamAttachment->stored_path))
+        ? route('files.attachments.preview', $existingPhysicalExamAttachment)
+        : '';
 @endphp
+
+<script>
+    window.__WHO_COMPACT_LMS__ = {!! $whoCompactLmsJson ?? '{}' !!};
+</script>
 
 <div x-data="soapFormManager({
     initialTab: @js($startMethod),
@@ -76,10 +161,14 @@
     hasExtraApInitial: @js($hasExtraApInitial),
     selectedTemplateId: @js($activeTemplateId),
     templateExamSlotMap: @js($templateExamSlotMap),
+    templatePediatricMap: @js($templatePediatricMap),
     defaultDepartment: @js($soapRecord?->department ?? ($doctor->department ?: 'Penyakit Dalam')),
     defaultExamDate: @js($soapRecord?->exam_date?->format('Y-m-d') ?? now()->format('Y-m-d')),
     initialAp: @js($initialAp),
-    initialExam: @js($initialExam)
+    initialExam: @js($initialExam),
+    initialPed: @js($initialPed),
+    initialPhysicalExamImageUrl: @js($existingPhysicalExamImageUrl),
+    whoCompactLms: window.__WHO_COMPACT_LMS__ || {}
 })" class="space-y-4">
 
     @if($isCreate)
@@ -115,9 +204,18 @@
 
             <div x-show="tab === 'manual'" x-cloak class="flex flex-wrap items-center justify-end gap-1.5 text-xs">
                 <span class="text-slate-500">Contoh Input Manual:</span>
-                <button type="button" @click="fillManualPreset('manualDmComplete')" class="btn-secondary text-[11px] py-1 px-2.5 border-blue-200 text-[#2563EB] bg-blue-50/60">DM Hiperglikemi (15 Slide)</button>
-                <button type="button" @click="fillManualPreset('manualPneumonia')" class="btn-secondary text-[11px] py-1 px-2.5">Pneumonia Komunitas</button>
-                <button type="button" @click="fillManualPreset('manualAcs')" class="btn-secondary text-[11px] py-1 px-2.5">Nyeri Dada / ACS</button>
+                <template x-if="isPediatric">
+                    <button type="button" @click="fillManualPreset('manualPediatricComplete')" class="btn-secondary text-[11px] py-1 px-2.5 border-amber-300 text-amber-800 bg-amber-50/70">
+                        Kasus 1 Pediatri (24 Slide — An. A.J.K)
+                    </button>
+                </template>
+                <template x-if="!isPediatric">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" @click="fillManualPreset('manualDmComplete')" class="btn-secondary text-[11px] py-1 px-2.5 border-blue-200 text-[#2563EB] bg-blue-50/60">DM Hiperglikemi (15 Slide)</button>
+                        <button type="button" @click="fillManualPreset('manualPneumonia')" class="btn-secondary text-[11px] py-1 px-2.5">Pneumonia Komunitas</button>
+                        <button type="button" @click="fillManualPreset('manualAcs')" class="btn-secondary text-[11px] py-1 px-2.5">Nyeri Dada / ACS</button>
+                    </div>
+                </template>
             </div>
         </div>
 
@@ -127,14 +225,24 @@
                 <div class="space-y-3">
                     <div class="flex flex-wrap items-center gap-1.5 text-xs">
                         <span class="text-slate-500">Contoh Tempel Catatan HP:</span>
-                        <button type="button" @click="loadNotesSample('notesShort')" class="px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50/60 text-[#2563EB] hover:bg-blue-100/70 font-medium cursor-pointer">Singkat Bebas (WA)</button>
-                        <button type="button" @click="loadNotesSample('notesConsciousness')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 font-medium cursor-pointer">Penurunan Kesadaran</button>
-                        <button type="button" @click="loadNotesSample('notesEdema')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 font-medium cursor-pointer">Sesak &amp; Edema (+/+)</button>
-                        <button type="button" @click="loadNotesSample('notesHemoptysis')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 font-medium cursor-pointer">Sesak &amp; Batuk Darah</button>
+                        <template x-if="isPediatric">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button type="button" @click="loadNotesSample('notesPediatricComplete')" class="px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50/80 text-amber-900 hover:bg-amber-100/80 font-medium cursor-pointer">Template Chat Pediatri Lengkap (24 Slide)</button>
+                                <button type="button" @click="loadNotesSample('notesPediatricShort')" class="px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50/60 text-[#2563EB] hover:bg-blue-100/70 font-medium cursor-pointer">Singkat Bebas Pediatri (WA)</button>
+                            </div>
+                        </template>
+                        <template x-if="!isPediatric">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button type="button" @click="loadNotesSample('notesShort')" class="px-2.5 py-1 rounded-md border border-blue-200 bg-blue-50/60 text-[#2563EB] hover:bg-blue-100/70 font-medium cursor-pointer">Singkat Bebas (WA)</button>
+                                <button type="button" @click="loadNotesSample('notesConsciousness')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 font-medium cursor-pointer">Penurunan Kesadaran</button>
+                                <button type="button" @click="loadNotesSample('notesEdema')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 font-medium cursor-pointer">Sesak &amp; Edema (+/+)</button>
+                                <button type="button" @click="loadNotesSample('notesHemoptysis')" class="px-2.5 py-1 rounded-md border border-slate-200 bg-slate-50 hover:bg-slate-100 font-medium cursor-pointer">Sesak &amp; Batuk Darah</button>
+                            </div>
+                        </template>
                     </div>
 
                     <textarea x-model="rawNotesText" rows="10" class="saas-input font-mono text-xs leading-relaxed"
-                              placeholder="Contoh bebas singkat:&#10;nama rizki umur 19 keluhan mual riwayat maag alergi tidak ada&#10;&#10;Atau format bernomor:&#10;1. Nama: ...&#10;2. Usia: ...&#10;3. No RM: ...&#10;8. Keluhan Utama: sesak&#10;onset: 1 minggu&#10;kronologi: ...&#10;9. Riwayat penyakit dahulu: ..."></textarea>
+                              :placeholder="isPediatric ? 'Contoh singkat Pediatri (WA):\nAn. Raka, L, lahir 2025-05-10, BB 9 kg, PB 73 cm, KU demam & diare cair 6x SMRS, muntah 3x, rpd/alergi tidak ada, hr 145 suhu 38.8 rr 34 spo2 97\n\nAtau klik tombol Template Chat Pediatri Lengkap (24 Slide) di atas untuk melihat format lengkap.' : 'Contoh bebas singkat:\nnama rizki umur 19 keluhan mual riwayat maag alergi tidak ada\n\nAtau format bernomor:\n1. Nama: ...\n2. Usia: ...\n3. No RM: ...\n8. Keluhan Utama: sesak\nonset: 1 minggu\nkronologi: ...\n9. Riwayat penyakit dahulu: ...'"></textarea>
 
                     {{-- Upload Foto Pemeriksaan Penunjang (Otomatis AI — Slide 6-9) --}}
                     <div class="rounded-[12px] border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-3">
@@ -145,7 +253,7 @@
 
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <div class="bg-white rounded-[10px] border border-slate-200 p-2.5 space-y-2">
-                                <label class="saas-label mb-0">1. Lab Darah Lengkap &amp; Kimia Darah <span class="text-[10px] font-normal text-slate-400">(Slide 6)</span></label>
+                                <label class="saas-label mb-0">1. Lab Darah Lengkap &amp; Kimia Darah <span class="text-[10px] font-normal text-slate-400" x-text="isPediatric ? '(Slide 16)' : '(Slide 6)'"></span></label>
                                 <div>
                                     <span class="text-[11px] font-medium text-slate-600">Foto Tabel Lab Darah:</span>
                                     <input type="file" x-ref="notesLabBlood" @change="handleExamImageChange('lab_blood', 'notesLabBlood', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-0.5 py-1">
@@ -160,7 +268,7 @@
                             </div>
 
                             <div class="bg-white rounded-[10px] border border-slate-200 p-2.5 space-y-2">
-                                <label class="saas-label mb-0">2. Lab Urinalisa <span class="text-[10px] font-normal text-slate-400">(Slide 7)</span></label>
+                                <label class="saas-label mb-0">2. Lab Urinalisa <span class="text-[10px] font-normal text-slate-400" x-text="isPediatric ? '(Slides 17–18)' : '(Slide 7)'"></span></label>
                                 <div>
                                     <span class="text-[11px] font-medium text-slate-600">Foto Tabel Urinalisa:</span>
                                     <input type="file" x-ref="notesLabUrine" @change="handleExamImageChange('lab_urine', 'notesLabUrine', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] mt-0.5 py-1">
@@ -186,9 +294,9 @@
                                 <p class="text-[11px] text-slate-500">Unggah foto EKG — AI otomatis menyusun interpretasi HR, Rhythm, Axis, PR, QRS, QTc, dan ST-T.</p>
                             </div>
 
-                            <div x-show="hasFourExamSlots" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5 space-y-2">
-                                <label class="saas-label mb-0">4. Pemeriksaan CXR IGD <span class="text-[10px] font-normal text-slate-400">(Slide 9)</span></label>
-                                <input type="file" x-ref="notesCxr" :disabled="!hasFourExamSlots" @change="handleExamImageChange('cxr', 'notesCxr', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] py-1">
+                            <div x-show="hasFourExamSlots || isPediatric" x-cloak class="bg-white rounded-[10px] border border-slate-200 p-2.5 space-y-2">
+                                <label class="saas-label mb-0"><span x-text="isPediatric ? '3. Foto Radiologis / Thorax' : '4. Pemeriksaan CXR IGD'"></span> <span class="text-[10px] font-normal text-slate-400" x-text="isPediatric ? '(Slide 19)' : '(Slide 9)'"></span></label>
+                                <input type="file" x-ref="notesCxr" :disabled="!(hasFourExamSlots || isPediatric)" @change="handleExamImageChange('cxr', 'notesCxr', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] py-1">
                                 <template x-if="examPreviews.cxr">
                                     <div class="relative rounded-lg border border-slate-200 p-1 bg-slate-50">
                                         <button type="button" @click="clearExamSlot('cxr')" class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-600 text-white text-xs font-bold flex items-center justify-center shadow cursor-pointer">&times;</button>
@@ -286,59 +394,133 @@
                     </select>
                 </div>
 
-                <div x-show="patientMode === 'new'" x-cloak class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-12 gap-3 mb-3 p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0]">
-                    <div class="col-span-2 sm:col-span-2 lg:col-span-4">
-                        <label class="saas-label">Nama Pasien *</label>
-                        <input type="text" name="new_patient_name" id="field_new_patient_name" value="{{ old('new_patient_name') }}" class="saas-input" placeholder="Tn. / Ny. ...">
-                    </div>
-                    <div class="col-span-1 lg:col-span-2">
-                        <label class="saas-label">Usia (Thn)</label>
-                        <input type="number" name="new_patient_age" id="field_new_patient_age" value="{{ old('new_patient_age') }}" min="0" max="130" class="saas-input" placeholder="52">
-                    </div>
-                    <div class="col-span-1 lg:col-span-3">
-                        <div class="flex items-center justify-between">
-                            <label class="saas-label">No. RM *</label>
-                            <button type="button" @click="generateAutoMrn()" class="text-[11px] font-semibold text-[#2563EB] hover:underline mb-1 cursor-pointer">Auto</button>
+                <div x-show="patientMode === 'new'" x-cloak class="space-y-3 mb-3">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-12 gap-3 p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0]">
+                        <div x-show="isPediatric" x-cloak class="col-span-2 lg:col-span-2">
+                            <label class="saas-label">Judul Kasus</label>
+                            <input type="text" name="morning_report_structured[pediatric][case_title]" :disabled="!isPediatric" x-model="ped.case_title" class="saas-input" placeholder="Kasus 1">
                         </div>
-                        <input type="text" name="new_patient_mrn" id="field_new_patient_mrn" value="{{ old('new_patient_mrn') }}" class="saas-input font-mono" placeholder="RM-2026-XXXX">
-                    </div>
-                    <div class="col-span-2 sm:col-span-1 lg:col-span-3">
-                        <label class="saas-label">Jenis Kelamin *</label>
-                        <select name="new_patient_gender" id="field_new_patient_gender" class="saas-input">
-                            <option value="L" @selected(old('new_patient_gender', 'L') === 'L')>Laki-laki</option>
-                            <option value="P" @selected(old('new_patient_gender') === 'P')>Perempuan</option>
-                        </select>
+                        <div class="col-span-2 sm:col-span-2" :class="isPediatric ? 'lg:col-span-4' : 'lg:col-span-4'">
+                            <label class="saas-label">Nama Pasien *</label>
+                            <input type="text" name="new_patient_name" id="field_new_patient_name" value="{{ old('new_patient_name') }}" @input="recalcWhoGrowth()" class="saas-input" :placeholder="isPediatric ? 'An. A.J.K' : 'Tn. / Ny. ...'">
+                        </div>
+                        <div x-show="!isPediatric" class="col-span-1 lg:col-span-2">
+                            <label class="saas-label">Usia (Thn)</label>
+                            <input type="number" name="new_patient_age" id="field_new_patient_age" value="{{ old('new_patient_age') }}" :disabled="isPediatric" min="0" max="130" class="saas-input" placeholder="52">
+                        </div>
+                        <div x-show="isPediatric" x-cloak class="col-span-2 lg:col-span-3">
+                            <label class="saas-label">Tanggal Lahir *</label>
+                            <input type="date" name="new_patient_dob" id="field_ped_dob" :disabled="!isPediatric" x-model="ped.dob" @change="syncPediatricAgeFromDob()" class="saas-input">
+                        </div>
+                        <div class="col-span-1 lg:col-span-3">
+                            <div class="flex items-center justify-between">
+                                <label class="saas-label">No. RM *</label>
+                                <button type="button" @click="generateAutoMrn()" class="text-[11px] font-semibold text-[#2563EB] hover:underline mb-1 cursor-pointer">Auto</button>
+                            </div>
+                            <input type="text" name="new_patient_mrn" id="field_new_patient_mrn" value="{{ old('new_patient_mrn') }}" class="saas-input font-mono" placeholder="RM-2026-XXXX">
+                        </div>
+                        <div class="col-span-2 sm:col-span-1" :class="isPediatric ? 'lg:col-span-3' : 'lg:col-span-3'">
+                            <label class="saas-label">Jenis Kelamin *</label>
+                            <select name="new_patient_gender" id="field_new_patient_gender" @change="recalcWhoGrowth()" class="saas-input">
+                                <option value="L" @selected(old('new_patient_gender', 'L') === 'L')>Laki-laki</option>
+                                <option value="P" @selected(old('new_patient_gender') === 'P')>Perempuan</option>
+                            </select>
+                        </div>
+
+                        <template x-if="isPediatric">
+                            <div class="col-span-2 sm:col-span-4 lg:col-span-6 grid grid-cols-3 gap-2">
+                                <div>
+                                    <label class="saas-label">Usia (Tahun)</label>
+                                    <input type="number" name="morning_report_structured[pediatric][age_years]" x-model="ped.age_years" @input="recalcWhoGrowth()" min="0" max="18" class="saas-input text-xs" placeholder="0">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Bulan</label>
+                                    <input type="number" name="morning_report_structured[pediatric][age_months]" x-model="ped.age_months" @input="recalcWhoGrowth()" min="0" max="11" class="saas-input text-xs" placeholder="7">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Hari</label>
+                                    <input type="number" name="morning_report_structured[pediatric][age_days]" x-model="ped.age_days" @input="recalcWhoGrowth()" min="0" max="31" class="saas-input text-xs" placeholder="14">
+                                </div>
+                                <input type="hidden" name="new_patient_age" :value="ped.age_years || 0">
+                            </div>
+                        </template>
+
+                        <div x-show="!isPediatric" class="col-span-2 lg:col-span-4">
+                            <label class="saas-label">Pekerjaan</label>
+                            <input type="text" name="new_patient_occupation" id="field_new_patient_occupation" :disabled="isPediatric" value="{{ old('new_patient_occupation') }}" class="saas-input" placeholder="Mis. pedagang / IRT">
+                        </div>
+                        <div x-show="!isPediatric" class="col-span-1 lg:col-span-2">
+                            <label class="saas-label">Agama</label>
+                            <input type="text" name="new_patient_religion" id="field_new_patient_religion" :disabled="isPediatric" list="religion_options" value="{{ old('new_patient_religion') }}" class="saas-input" placeholder="Islam">
+                            <datalist id="religion_options">
+                                <option value="Islam"></option><option value="Kristen"></option><option value="Katolik"></option><option value="Hindu"></option><option value="Buddha"></option><option value="Konghucu"></option>
+                            </datalist>
+                        </div>
+                        <div x-show="!isPediatric" class="col-span-1 lg:col-span-2">
+                            <label class="saas-label">Pendidikan</label>
+                            <input type="text" name="new_patient_education" id="field_new_patient_education" :disabled="isPediatric" list="education_options" value="{{ old('new_patient_education') }}" class="saas-input" placeholder="SMA">
+                            <datalist id="education_options">
+                                <option value="SD"></option><option value="SMP"></option><option value="SMA/SMK"></option><option value="D3"></option><option value="S1"></option>
+                            </datalist>
+                        </div>
+                        <div class="col-span-2" :class="isPediatric ? 'lg:col-span-6' : 'lg:col-span-4'">
+                            <label class="saas-label">Alamat</label>
+                            <input type="text" name="new_patient_address" id="field_new_patient_address" value="{{ old('new_patient_address') }}" class="saas-input" :placeholder="isPediatric ? 'KAPAS LOR 2 NO.27.' : 'Alamat singkat...'">
+                        </div>
+                        <input type="hidden" name="new_patient_dob" :disabled="isPediatric" value="{{ old('new_patient_dob') }}">
                     </div>
 
-                    <div class="col-span-2 lg:col-span-4">
-                        <label class="saas-label">Pekerjaan</label>
-                        <input type="text" name="new_patient_occupation" id="field_new_patient_occupation" value="{{ old('new_patient_occupation') }}" class="saas-input" placeholder="Mis. pedagang / IRT">
+                    {{-- Identitas Orang Tua (Khusus Template Pediatri Slide 1) --}}
+                    <div x-show="isPediatric" x-cloak class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-[10px] bg-amber-50/40 border border-amber-200/80">
+                        <div class="space-y-2">
+                            <p class="text-xs font-bold text-amber-900 uppercase tracking-wide">Identitas Ibu (Slide 1)</p>
+                            <div class="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label class="saas-label">Nama Ibu</label>
+                                    <input type="text" name="morning_report_structured[pediatric][mother_name]" :disabled="!isPediatric" x-model="ped.mother_name" class="saas-input text-xs bg-white" placeholder="Ny. S.M">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Usia Ibu</label>
+                                    <input type="text" name="morning_report_structured[pediatric][mother_age]" :disabled="!isPediatric" x-model="ped.mother_age" class="saas-input text-xs bg-white" placeholder="36 tahun">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Pendidikan Ibu</label>
+                                    <input type="text" name="morning_report_structured[pediatric][mother_education]" :disabled="!isPediatric" x-model="ped.mother_education" class="saas-input text-xs bg-white" placeholder="SMP">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Pekerjaan Ibu</label>
+                                    <input type="text" name="morning_report_structured[pediatric][mother_occupation]" :disabled="!isPediatric" x-model="ped.mother_occupation" class="saas-input text-xs bg-white" placeholder="IRT">
+                                </div>
+                            </div>
+                        </div>
+                        <div class="space-y-2">
+                            <p class="text-xs font-bold text-amber-900 uppercase tracking-wide">Identitas Ayah (Slide 1)</p>
+                            <div class="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label class="saas-label">Nama Ayah</label>
+                                    <input type="text" name="morning_report_structured[pediatric][father_name]" :disabled="!isPediatric" x-model="ped.father_name" class="saas-input text-xs bg-white" placeholder="Tn. R">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Usia Ayah</label>
+                                    <input type="text" name="morning_report_structured[pediatric][father_age]" :disabled="!isPediatric" x-model="ped.father_age" class="saas-input text-xs bg-white" placeholder="36 tahun">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Pendidikan Ayah</label>
+                                    <input type="text" name="morning_report_structured[pediatric][father_education]" :disabled="!isPediatric" x-model="ped.father_education" class="saas-input text-xs bg-white" placeholder="SMP">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Pekerjaan Ayah</label>
+                                    <input type="text" name="morning_report_structured[pediatric][father_occupation]" :disabled="!isPediatric" x-model="ped.father_occupation" class="saas-input text-xs bg-white" placeholder="Teknisi AC">
+                                </div>
+                            </div>
+                        </div>
                     </div>
-                    <div class="col-span-1 lg:col-span-2">
-                        <label class="saas-label">Agama</label>
-                        <input type="text" name="new_patient_religion" id="field_new_patient_religion" list="religion_options" value="{{ old('new_patient_religion') }}" class="saas-input" placeholder="Islam">
-                        <datalist id="religion_options">
-                            <option value="Islam"></option><option value="Kristen"></option><option value="Katolik"></option><option value="Hindu"></option><option value="Buddha"></option><option value="Konghucu"></option>
-                        </datalist>
-                    </div>
-                    <div class="col-span-1 lg:col-span-2">
-                        <label class="saas-label">Pendidikan</label>
-                        <input type="text" name="new_patient_education" id="field_new_patient_education" list="education_options" value="{{ old('new_patient_education') }}" class="saas-input" placeholder="SMA">
-                        <datalist id="education_options">
-                            <option value="SD"></option><option value="SMP"></option><option value="SMA/SMK"></option><option value="D3"></option><option value="S1"></option>
-                        </datalist>
-                    </div>
-                    <div class="col-span-2 lg:col-span-4">
-                        <label class="saas-label">Alamat</label>
-                        <input type="text" name="new_patient_address" id="field_new_patient_address" value="{{ old('new_patient_address') }}" class="saas-input" placeholder="Alamat singkat...">
-                    </div>
-                    <input type="hidden" name="new_patient_dob" value="{{ old('new_patient_dob') }}">
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                         <label class="saas-label">Tanggal MRS / Periksa *</label>
-                        <input type="date" name="exam_date" id="field_exam_date" value="{{ old('exam_date', $soapRecord?->exam_date?->format('Y-m-d') ?? now()->format('Y-m-d')) }}" required class="saas-input">
+                        <input type="date" name="exam_date" id="field_exam_date" @change="syncPediatricAgeFromDob()" value="{{ old('exam_date', $soapRecord?->exam_date?->format('Y-m-d') ?? now()->format('Y-m-d')) }}" required class="saas-input">
                     </div>
                     <div>
                         <label class="saas-label">Ruangan / Departemen *</label>
@@ -373,79 +555,185 @@
                                 <option value="Autoanamnesis" @selected(old('anamnesis_type', $detail?->anamnesis_type ?? 'Autoanamnesis') === 'Autoanamnesis')>Autoanamnesis</option>
                                 <option value="Alloanamnesis" @selected(old('anamnesis_type', $detail?->anamnesis_type) === 'Alloanamnesis')>Alloanamnesis</option>
                                 <option value="Auto & Alloanamnesis" @selected(old('anamnesis_type', $detail?->anamnesis_type) === 'Auto & Alloanamnesis')>Auto &amp; Alloanamnesis</option>
+                                <option value="Heteroanamnesis (Ibu & ayah pasien)" @selected(old('anamnesis_type', $detail?->anamnesis_type) === 'Heteroanamnesis (Ibu & ayah pasien)')>Heteroanamnesis (Ibu &amp; ayah pasien)</option>
                             </select>
                         </div>
                     </div>
 
-                    {{-- Sacred Seven Compact Box --}}
-                    <div class="p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
-                        <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Detail Keluhan Utama (Sacred Seven)</p>
-                        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-                            <div>
-                                <label class="saas-label">Onset</label>
-                                <input type="text" name="complaint_onset" id="field_complaint_onset" value="{{ old('complaint_onset', $detail?->complaint_onset) }}" class="saas-input text-xs" placeholder="1 minggu / sejak sore">
+                    {{-- Sacred Seven & Riwayat IPD (Non-Pediatri) --}}
+                    <div x-show="!isPediatric" class="space-y-4">
+                        <div class="p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                            <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Detail Keluhan Utama (Sacred Seven)</p>
+                            <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                <div>
+                                    <label class="saas-label">Onset</label>
+                                    <input type="text" name="complaint_onset" id="field_complaint_onset" :disabled="isPediatric" value="{{ old('complaint_onset', $detail?->complaint_onset) }}" class="saas-input text-xs" placeholder="1 minggu / sejak sore">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Lokasi</label>
+                                    <input type="text" name="complaint_location" id="field_complaint_location" :disabled="isPediatric" value="{{ old('complaint_location', $detail?->complaint_location) }}" class="saas-input text-xs" placeholder="Seluruh dada">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Kualitas</label>
+                                    <input type="text" name="complaint_quality" id="field_complaint_quality" :disabled="isPediatric" value="{{ old('complaint_quality', $detail?->complaint_quality) }}" class="saas-input text-xs" placeholder="Sulit beraktivitas">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Kuantitas</label>
+                                    <input type="text" name="complaint_quantity" id="field_complaint_quantity" :disabled="isPediatric" value="{{ old('complaint_quantity', $detail?->complaint_quantity) }}" class="saas-input text-xs" placeholder="Saat berbaring / terus-menerus">
+                                </div>
                             </div>
+
                             <div>
-                                <label class="saas-label">Lokasi</label>
-                                <input type="text" name="complaint_location" id="field_complaint_location" value="{{ old('complaint_location', $detail?->complaint_location) }}" class="saas-input text-xs" placeholder="Seluruh dada">
+                                <label class="saas-label">Kronologi</label>
+                                <textarea name="complaint_chronology" id="field_complaint_chronology" :disabled="isPediatric" rows="2" class="saas-input text-xs" placeholder="Ceritakan urutan perjalanan keluhan pasien...">{{ old('complaint_chronology', $detail?->complaint_chronology) }}</textarea>
                             </div>
-                            <div>
-                                <label class="saas-label">Kualitas</label>
-                                <input type="text" name="complaint_quality" id="field_complaint_quality" value="{{ old('complaint_quality', $detail?->complaint_quality) }}" class="saas-input text-xs" placeholder="Sulit beraktivitas">
+
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div>
+                                    <label class="saas-label">Faktor (-) Memperingan</label>
+                                    <input type="text" name="relieving_factors" id="field_relieving_factors" :disabled="isPediatric" value="{{ old('relieving_factors', $detail?->relieving_factors) }}" class="saas-input text-xs" placeholder="Duduk lebih enak">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Faktor (+) Memperberat</label>
+                                    <input type="text" name="aggravating_factors" id="field_aggravating_factors" :disabled="isPediatric" value="{{ old('aggravating_factors', $detail?->aggravating_factors) }}" class="saas-input text-xs" placeholder="Saat tiduran">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Gejala Lainnya</label>
+                                    <input type="text" name="associated_symptoms" id="field_associated_symptoms" :disabled="isPediatric" value="{{ old('associated_symptoms', $detail?->associated_symptoms) }}" class="saas-input text-xs" placeholder="Demam, bengkak, mual, diare...">
+                                </div>
                             </div>
-                            <div>
-                                <label class="saas-label">Kuantitas</label>
-                                <input type="text" name="complaint_quantity" id="field_complaint_quantity" value="{{ old('complaint_quantity', $detail?->complaint_quantity) }}" class="saas-input text-xs" placeholder="Saat berbaring / terus-menerus">
-                            </div>
+                            <input type="hidden" name="history_of_present_illness" id="field_history_of_present_illness" :disabled="isPediatric" value="{{ old('history_of_present_illness', $detail?->history_of_present_illness) }}">
                         </div>
 
-                        <div>
-                            <label class="saas-label">Kronologi</label>
-                            <textarea name="complaint_chronology" id="field_complaint_chronology" rows="2" class="saas-input text-xs" placeholder="Ceritakan urutan perjalanan keluhan pasien...">{{ old('complaint_chronology', $detail?->complaint_chronology) }}</textarea>
+                        {{-- Riwayat Medis Ringkas 3 Kolom (Slide 3) --}}
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                            <div>
+                                <label class="saas-label">R. Penyakit Dahulu (RPD)</label>
+                                <textarea name="past_medical_history" id="field_past_medical_history" :disabled="isPediatric" rows="2" class="saas-input text-xs" placeholder="HT (-), DM (+) tidak kontrol...">{{ old('past_medical_history', $detail?->past_medical_history) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat MRS / Opname</label>
+                                <textarea name="hospitalization_history" id="field_hospitalization_history" :disabled="isPediatric" rows="2" class="saas-input text-xs" placeholder="2 bulan lalu mengalami hal yang sama...">{{ old('hospitalization_history', $detail?->hospitalization_history) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">R. Penyakit Keluarga</label>
+                                <textarea name="family_history" id="field_family_history" :disabled="isPediatric" rows="2" class="saas-input text-xs" placeholder="Ibu penyakit jantung / DM...">{{ old('family_history', $detail?->family_history) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">R. Pengobatan (RPO)</label>
+                                <textarea name="medication_history" id="field_medication_history" :disabled="isPediatric" rows="2" class="saas-input text-xs" placeholder="Metformin, amlodipin / Pasien lupa...">{{ old('medication_history', $detail?->medication_history) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat Alergi</label>
+                                <input type="text" name="allergy_history" id="field_allergy_history" :disabled="isPediatric" value="{{ old('allergy_history', $detail?->allergy_history) }}" class="saas-input text-xs" placeholder="Disangkal">
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat Sosial</label>
+                                <textarea name="social_history" id="field_social_history" :disabled="isPediatric" rows="2" class="saas-input text-xs" placeholder="Merokok (-), alkohol (-), pekerjaan &amp; tinggal dengan...">{{ old('social_history', $detail?->social_history) }}</textarea>
+                            </div>
                         </div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                            <div>
-                                <label class="saas-label">Faktor (-) Memperingan</label>
-                                <input type="text" name="relieving_factors" id="field_relieving_factors" value="{{ old('relieving_factors', $detail?->relieving_factors) }}" class="saas-input text-xs" placeholder="Duduk lebih enak">
-                            </div>
-                            <div>
-                                <label class="saas-label">Faktor (+) Memperberat</label>
-                                <input type="text" name="aggravating_factors" id="field_aggravating_factors" value="{{ old('aggravating_factors', $detail?->aggravating_factors) }}" class="saas-input text-xs" placeholder="Saat tiduran">
-                            </div>
-                            <div>
-                                <label class="saas-label">Gejala Lainnya</label>
-                                <input type="text" name="associated_symptoms" id="field_associated_symptoms" value="{{ old('associated_symptoms', $detail?->associated_symptoms) }}" class="saas-input text-xs" placeholder="Demam, bengkak, mual, diare...">
-                            </div>
-                        </div>
-                        <input type="hidden" name="history_of_present_illness" id="field_history_of_present_illness" value="{{ old('history_of_present_illness', $detail?->history_of_present_illness) }}">
                     </div>
 
-                    {{-- Riwayat Medis Ringkas 3 Kolom (Slide 3) --}}
-                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                        <div>
-                            <label class="saas-label">R. Penyakit Dahulu (RPD)</label>
-                            <textarea name="past_medical_history" id="field_past_medical_history" rows="2" class="saas-input text-xs" placeholder="HT (-), DM (+) tidak kontrol...">{{ old('past_medical_history', $detail?->past_medical_history) }}</textarea>
+                    {{-- Anamnesis Pediatri Lengkap (Slides 2-8) --}}
+                    <div x-show="isPediatric" x-cloak class="space-y-4">
+                        <div class="p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Riwayat Penyakit Sekarang (RPS)</p>
+                                <span class="text-[11px] text-[#64748B]">Otomatis dilanjutkan ke slide berikutnya bila panjang agar font tetap terbaca</span>
+                            </div>
+                            <div>
+                                <label class="saas-label">Catatan RPS</label>
+                                <textarea name="history_of_present_illness" id="field_ped_hpi" :disabled="!isPediatric" rows="7" class="saas-input text-xs bg-white" placeholder="Satu poin per baris...">{{ old('history_of_present_illness', $detail?->history_of_present_illness ?: trim(implode("\n", array_filter([$savedPed['hpi_part_1'] ?? '', $savedPed['hpi_part_2'] ?? ''])))) }}</textarea>
+                            </div>
                         </div>
-                        <div>
-                            <label class="saas-label">Riwayat MRS / Opname</label>
-                            <textarea name="hospitalization_history" id="field_hospitalization_history" rows="2" class="saas-input text-xs" placeholder="2 bulan lalu mengalami hal yang sama...">{{ old('hospitalization_history', $detail?->hospitalization_history) }}</textarea>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-[10px] bg-white border border-[#E2E8F0]">
+                            <div class="sm:col-span-2">
+                                <label class="saas-label">Riwayat Penyakit Dahulu / Alergi (Slide 4)</label>
+                                <textarea name="past_medical_history" id="field_ped_pmh" :disabled="!isPediatric" rows="3" class="saas-input text-xs" placeholder="Riwayat keluhan serupa sebelumnya disangkal.&#10;Riwayat alergi makanan dan obat-obatan disangkal.">{{ old('past_medical_history', trim(implode("\n", array_filter([$detail?->past_medical_history ?? '', $detail?->allergy_history ?? ''])))) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat Pengobatan (Slide 4)</label>
+                                <textarea name="medication_history" id="field_ped_med" :disabled="!isPediatric" rows="2" class="saas-input text-xs" placeholder="Sekitar 3,5 jam SMRS berobat ke klinik...">{{ old('medication_history', $detail?->medication_history) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat Penyakit Keluarga (Slide 4)</label>
+                                <textarea name="family_history" id="field_ped_family" :disabled="!isPediatric" rows="2" class="saas-input text-xs" placeholder="Riwayat keluhan serupa dan TB dalam keluarga disangkal.">{{ old('family_history', $detail?->family_history) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat MRS / Operasi (Slide 5)</label>
+                                <textarea name="hospitalization_history" id="field_ped_hosp" :disabled="!isPediatric" rows="2" class="saas-input text-xs" placeholder="Riwayat rawat inap (MRS) & operasi disangkal.">{{ old('hospitalization_history', $detail?->hospitalization_history) }}</textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat Imunisasi (Slide 5)</label>
+                                <textarea name="morning_report_structured[pediatric][immunization_history]" :disabled="!isPediatric" x-model="ped.immunization_history" rows="2" class="saas-input text-xs" placeholder="Imunisasi hepatitis B saat lahir..."></textarea>
+                            </div>
                         </div>
-                        <div>
-                            <label class="saas-label">R. Penyakit Keluarga</label>
-                            <textarea name="family_history" id="field_family_history" rows="2" class="saas-input text-xs" placeholder="Ibu penyakit jantung / DM...">{{ old('family_history', $detail?->family_history) }}</textarea>
+
+                        <div class="p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                            <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Riwayat Prenatal, Natal &amp; Neonatal (Slide 6)</p>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                <div>
+                                    <label class="saas-label">Riwayat Prenatal</label>
+                                    <textarea name="morning_report_structured[pediatric][prenatal_history]" :disabled="!isPediatric" x-model="ped.prenatal_history" rows="3" class="saas-input text-xs bg-white" placeholder="ANC rutin di puskesmas..."></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Riwayat Natal</label>
+                                    <textarea name="morning_report_structured[pediatric][natal_history]" :disabled="!isPediatric" x-model="ped.natal_history" rows="3" class="saas-input text-xs bg-white" placeholder="Lahir spontan pervaginam, UK 38-39 mgg, BBL 3000 g, PBL 50 cm..."></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Riwayat Neonatal</label>
+                                    <textarea name="morning_report_structured[pediatric][neonatal_history]" :disabled="!isPediatric" x-model="ped.neonatal_history" rows="3" class="saas-input text-xs bg-white" placeholder="Kebiruan (-), Kuning (-), perawatan NICU (-)."></textarea>
+                                </div>
+                            </div>
                         </div>
-                        <div>
-                            <label class="saas-label">R. Pengobatan (RPO)</label>
-                            <textarea name="medication_history" id="field_medication_history" rows="2" class="saas-input text-xs" placeholder="Metformin, amlodipin / Pasien lupa...">{{ old('medication_history', $detail?->medication_history) }}</textarea>
+
+                        <div class="p-3.5 rounded-[10px] bg-white border border-[#E2E8F0] space-y-3">
+                            <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Riwayat Pemberian Makan (Slide 7)</p>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="saas-label">ASI</label>
+                                    <textarea name="morning_report_structured[pediatric][feeding_asi]" :disabled="!isPediatric" x-model="ped.feeding_asi" rows="2" class="saas-input text-xs" placeholder="ASI sejak lahir hingga usia..."></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Susu Formula (SUFOR)</label>
+                                    <textarea name="morning_report_structured[pediatric][feeding_sufor]" :disabled="!isPediatric" x-model="ped.feeding_sufor" rows="2" class="saas-input text-xs" placeholder="Sufor on demand 120 mL/botol..."></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">MPASI</label>
+                                    <textarea name="morning_report_structured[pediatric][feeding_mpasi]" :disabled="!isPediatric" x-model="ped.feeding_mpasi" rows="2" class="saas-input text-xs" placeholder="Mulai usia 6 bulan, bubur tim..."></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Makanan Keluarga</label>
+                                    <textarea name="morning_report_structured[pediatric][feeding_family]" :disabled="!isPediatric" x-model="ped.feeding_family" rows="2" class="saas-input text-xs" placeholder="Pasien belum mendapatkan makanan keluarga."></textarea>
+                                </div>
+                            </div>
                         </div>
-                        <div>
-                            <label class="saas-label">Riwayat Alergi</label>
-                            <input type="text" name="allergy_history" id="field_allergy_history" value="{{ old('allergy_history', $detail?->allergy_history) }}" class="saas-input text-xs" placeholder="Disangkal">
-                        </div>
-                        <div>
-                            <label class="saas-label">Riwayat Sosial</label>
-                            <textarea name="social_history" id="field_social_history" rows="2" class="saas-input text-xs" placeholder="Merokok (-), alkohol (-), pekerjaan &amp; tinggal dengan...">{{ old('social_history', $detail?->social_history) }}</textarea>
+
+                        <div class="p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                            <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Riwayat Tumbuh Kembang &amp; Psikososial (Slide 8)</p>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <div>
+                                    <label class="saas-label">Motorik Kasar</label>
+                                    <input type="text" name="morning_report_structured[pediatric][dev_gross_motor]" :disabled="!isPediatric" x-model="ped.dev_gross_motor" class="saas-input text-xs bg-white" placeholder="Mampu merangkak dan berdiri berpegangan...">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Motorik Halus</label>
+                                    <input type="text" name="morning_report_structured[pediatric][dev_fine_motor]" :disabled="!isPediatric" x-model="ped.dev_fine_motor" class="saas-input text-xs bg-white" placeholder="Mampu menggenggam benda dengan kedua tangan.">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Kemampuan Berbicara</label>
+                                    <input type="text" name="morning_report_structured[pediatric][dev_speech]" :disabled="!isPediatric" x-model="ped.dev_speech" class="saas-input text-xs bg-white" placeholder="Mengucapkan ma, pa, mba.">
+                                </div>
+                                <div>
+                                    <label class="saas-label">Kemampuan Sosial</label>
+                                    <input type="text" name="morning_report_structured[pediatric][dev_social]" :disabled="!isPediatric" x-model="ped.dev_social" class="saas-input text-xs bg-white" placeholder="Menoleh saat dipanggil & tersenyum.">
+                                </div>
+                            </div>
+                            <div>
+                                <label class="saas-label">Riwayat Psikososial (Anak ke-, Tinggal dengan, Kondisi Rumah, Air Minum)</label>
+                                <textarea name="social_history" id="field_ped_social" :disabled="!isPediatric" rows="3" class="saas-input text-xs bg-white" placeholder="Satu poin per baris...">{{ old('social_history', $detail?->social_history) }}</textarea>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -480,7 +768,7 @@
                             <input type="text" name="blood_pressure" id="field_blood_pressure" value="{{ old('blood_pressure', $detail?->blood_pressure) }}" placeholder="120/80" class="saas-input text-xs">
                         </div>
                         <div>
-                            <label class="saas-label">HR</label>
+                            <label class="saas-label" x-text="isPediatric ? 'HR (x/mnt)' : 'HR'"></label>
                             <input type="text" name="heart_rate" id="field_heart_rate" value="{{ old('heart_rate', $detail?->heart_rate) }}" placeholder="84" class="saas-input text-xs">
                         </div>
                         <div>
@@ -617,11 +905,168 @@
                         <input type="hidden" name="physical_examination" id="field_physical_examination" value="{{ old('physical_examination', $detail?->physical_examination) }}">
                     </div>
 
+                    {{-- PEDIATRI: Pemeriksaan Fisik Ruangan (Slides 10-12) --}}
+                    <div x-show="isPediatric" x-cloak class="p-3.5 rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC] space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Pemeriksaan Fisik Ruangan / Bangsal (Slides 10–12)</p>
+                            <div class="flex items-center gap-2">
+                                <label class="text-[11px] font-semibold text-slate-600">Ruangan:</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_name]" :disabled="!isPediatric" x-model="ped.ward_name" class="saas-input text-xs py-1 px-2.5 w-32 bg-white" placeholder="SERUNI">
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <div>
+                                <label class="saas-label">Keadaan Umum (Ruangan)</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_general_condition]" :disabled="!isPediatric" x-model="ped.ward_general_condition" class="saas-input text-xs bg-white" placeholder="Baik">
+                            </div>
+                            <div>
+                                <label class="saas-label">Kesadaran / pGCS</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_gcs]" :disabled="!isPediatric" x-model="ped.ward_gcs" class="saas-input text-xs bg-white" placeholder="Compos Mentis pGCS E4V5M6 (15)">
+                            </div>
+                            <div>
+                                <label class="saas-label">Keadaan Sakit</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_illness_severity]" :disabled="!isPediatric" x-model="ped.ward_illness_severity" class="saas-input text-xs bg-white" placeholder="Sedang">
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                            <div>
+                                <label class="saas-label">TD Ruangan</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_bp]" :disabled="!isPediatric" x-model="ped.ward_bp" class="saas-input text-xs bg-white" placeholder="90/55 mmHg (lengan kanan)">
+                            </div>
+                            <div>
+                                <label class="saas-label">Suhu Ruangan</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_temp]" :disabled="!isPediatric" x-model="ped.ward_temp" class="saas-input text-xs bg-white" placeholder="37.9 C (aksila)">
+                            </div>
+                            <div>
+                                <label class="saas-label">Nadi Ruangan</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_hr]" :disabled="!isPediatric" x-model="ped.ward_hr" class="saas-input text-xs bg-white" placeholder="126x/menit, reguler...">
+                            </div>
+                            <div>
+                                <label class="saas-label">RR Ruangan</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_rr]" :disabled="!isPediatric" x-model="ped.ward_rr" class="saas-input text-xs bg-white" placeholder="38x/menit, reguler...">
+                            </div>
+                            <div>
+                                <label class="saas-label">SpO2 Ruangan</label>
+                                <input type="text" name="morning_report_structured[pediatric][ward_spo2]" :disabled="!isPediatric" x-model="ped.ward_spo2" class="saas-input text-xs bg-white" placeholder="98% free air">
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                            <div>
+                                <label class="saas-label">Kepala/Leher (Ruangan — Slide 11)</label>
+                                <textarea name="morning_report_structured[pediatric][ward_exam_head_neck]" :disabled="!isPediatric" x-model="ped.ward_exam_head_neck" rows="3" class="saas-input text-xs bg-white"></textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Thorax Cor &amp; Pulmo (Ruangan — Slide 11)</label>
+                                <textarea name="morning_report_structured[pediatric][ward_exam_thorax]" :disabled="!isPediatric" x-model="ped.ward_exam_thorax" rows="3" class="saas-input text-xs bg-white"></textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Abdomen (Ruangan — Slide 11)</label>
+                                <textarea name="morning_report_structured[pediatric][ward_exam_abdomen]" :disabled="!isPediatric" x-model="ped.ward_exam_abdomen" rows="3" class="saas-input text-xs bg-white"></textarea>
+                            </div>
+                            <div>
+                                <label class="saas-label">Ekstremitas (Ruangan — Slide 11)</label>
+                                <textarea name="morning_report_structured[pediatric][ward_exam_extremities]" :disabled="!isPediatric" x-model="ped.ward_exam_extremities" rows="3" class="saas-input text-xs bg-white"></textarea>
+                            </div>
+                            <div class="md:col-span-2">
+                                <label class="saas-label">Genitalia (Slide 11 — opsional)</label>
+                                <textarea name="morning_report_structured[pediatric][ward_exam_genitalia]" :disabled="!isPediatric" x-model="ped.ward_exam_genitalia" rows="2" class="saas-input text-xs bg-white" placeholder="Dalam batas normal / terpasang kateter urine..."></textarea>
+                            </div>
+                            <div class="md:col-span-2 p-3 rounded-[10px] border border-slate-200 bg-white space-y-2.5">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <label class="saas-label mb-0">Pemeriksaan Fisik Pasien (Slide 12)</label>
+                                        <p class="text-[11px] text-slate-500">Unggah foto pemeriksaan fisik pasien dan tulis catatan klinis langsung oleh tenaga medis (tidak diproses AI).</p>
+                                    </div>
+                                    <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">Catatan Tenaga Medis (Bukan AI)</span>
+                                </div>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+                                    <div class="space-y-2">
+                                        <span class="text-[11px] font-medium text-slate-600">Foto Pemeriksaan Fisik Pasien:</span>
+                                        <input type="file" name="physical_exam_image" :disabled="!isPediatric" x-ref="manualPhysicalExamImage" @change="handlePhysicalExamImageChange($event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] py-1 bg-white">
+                                        <input type="hidden" name="remove_physical_exam_image" :disabled="!isPediatric" :value="removePhysicalExamImage ? '1' : '0'">
+                                        <div x-cloak x-show="physicalExamPreview" class="relative rounded-lg border border-[#E2E8F0] bg-slate-50 p-1.5">
+                                            <img :src="physicalExamPreview" alt="Preview Pemeriksaan Fisik Pasien" class="w-full h-32 object-contain rounded">
+                                            <button type="button" @click="clearPhysicalExamImage()" class="absolute top-1.5 right-1.5 px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] cursor-pointer">Hapus Foto</button>
+                                        </div>
+                                        <p x-show="!physicalExamPreview" class="text-[11px] text-slate-400 italic">Format JPG/JPEG/PNG — akan ditempatkan di Slide 12 sebelah kanan catatan.</p>
+                                    </div>
+                                    <div>
+                                        <label class="saas-label">Catatan Pemeriksaan Fisik Pasien</label>
+                                        <textarea name="morning_report_structured[pediatric][patient_physical_exam_note]" :disabled="!isPediatric" x-model="ped.patient_physical_exam_note" rows="5" class="saas-input text-xs bg-white" placeholder="Tulis catatan pemeriksaan fisik pasien oleh tenaga medis..."></textarea>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {{-- PEDIATRI: Antropometri & Kalkulator Kurva WHO Otomatis (Slides 13-15) --}}
+                    <div x-show="isPediatric" x-cloak class="p-4 rounded-[12px] border border-blue-200 bg-blue-50/30 space-y-3.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <p class="text-xs font-bold text-[#1E293B] uppercase tracking-wide">Antropometri &amp; Kalkulator Kurva Pertumbuhan WHO (Slides 13–15)</p>
+                                <p class="text-[11px] text-slate-600">Masukkan BB dan PB/TB — Z-score WHO, interpretasi gizi, dan 3 grafik kurva otomatis dihitung &amp; digambar pada Slide 13–15.</p>
+                            </div>
+                            <span class="px-2.5 py-1 rounded-full bg-blue-100 text-[#2563EB] text-[11px] font-bold">WHO Child Growth Standards</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                            <div>
+                                <label class="saas-label">Berat Badan / BB (kg) *</label>
+                                <input type="text" name="morning_report_structured[pediatric][weight_kg]" :disabled="!isPediatric" x-model="ped.weight_kg" @input="recalcWhoGrowth()" class="saas-input text-xs bg-white font-semibold" placeholder="8.5">
+                            </div>
+                            <div>
+                                <label class="saas-label">Panjang / Tinggi Badan (cm) *</label>
+                                <input type="text" name="morning_report_structured[pediatric][height_cm]" :disabled="!isPediatric" x-model="ped.height_cm" @input="recalcWhoGrowth()" class="saas-input text-xs bg-white font-semibold" placeholder="70">
+                            </div>
+                            <div>
+                                <label class="saas-label">Lingkar Kepala / LK (cm)</label>
+                                <input type="text" name="morning_report_structured[pediatric][head_circumference_cm]" :disabled="!isPediatric" x-model="ped.head_circumference_cm" class="saas-input text-xs bg-white" placeholder="45">
+                            </div>
+                            <div>
+                                <label class="saas-label">LILA (cm)</label>
+                                <input type="text" name="morning_report_structured[pediatric][muac_cm]" :disabled="!isPediatric" x-model="ped.muac_cm" class="saas-input text-xs bg-white" placeholder="17">
+                            </div>
+                        </div>
+
+                        {{-- Live Banner Preview (Mirip Screenshot Slide 13-15) --}}
+                        <div class="rounded-[8px] px-4 py-2 text-center text-sm font-semibold text-slate-900 shadow-2xs" style="background-color: #A4C2F4; font-family: 'Times New Roman', Times, serif;" x-text="whoBannerText"></div>
+
+                        {{-- 3 Live WHO Growth Charts + Results --}}
+                        <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                            <div class="rounded-[10px] border border-[#E2E8F0] bg-white p-3 space-y-2">
+                                <canvas x-ref="whoCanvasBbU" width="420" height="300" class="w-full h-auto rounded border border-slate-100"></canvas>
+                                <div class="text-center pt-1" style="font-family: 'Times New Roman', Times, serif;">
+                                    <p class="text-sm text-slate-900"><strong x-text="whoResult.bbU.indicator + ' :'"></strong> <span x-text="whoResult.bbU.range"></span></p>
+                                    <p class="text-sm font-semibold text-slate-900" x-text="whoResult.bbU.status"></p>
+                                    <p x-show="whoResult.bbU.z !== null" class="text-[11px] font-sans text-[#2563EB] mt-0.5" x-text="'Z-score tepat: ' + (whoResult.bbU.z >= 0 ? '+' : '') + whoResult.bbU.z + ' SD'"></p>
+                                </div>
+                            </div>
+
+                            <div class="rounded-[10px] border border-[#E2E8F0] bg-white p-3 space-y-2">
+                                <canvas x-ref="whoCanvasPbU" width="420" height="300" class="w-full h-auto rounded border border-slate-100"></canvas>
+                                <div class="text-center pt-1" style="font-family: 'Times New Roman', Times, serif;">
+                                    <p class="text-sm text-slate-900"><strong x-text="whoResult.pbU.indicator + ' :'"></strong> <span x-text="whoResult.pbU.range"></span></p>
+                                    <p class="text-sm font-semibold text-slate-900" x-text="whoResult.pbU.status"></p>
+                                    <p x-show="whoResult.pbU.z !== null" class="text-[11px] font-sans text-[#2563EB] mt-0.5" x-text="'Z-score tepat: ' + (whoResult.pbU.z >= 0 ? '+' : '') + whoResult.pbU.z + ' SD'"></p>
+                                </div>
+                            </div>
+
+                            <div class="rounded-[10px] border border-[#E2E8F0] bg-white p-3 space-y-2">
+                                <canvas x-ref="whoCanvasBbPb" width="420" height="300" class="w-full h-auto rounded border border-slate-100"></canvas>
+                                <div class="text-center pt-1" style="font-family: 'Times New Roman', Times, serif;">
+                                    <p class="text-sm text-slate-900"><strong x-text="whoResult.bbPb.indicator + ' :'"></strong> <span x-text="whoResult.bbPb.range"></span></p>
+                                    <p class="text-sm font-semibold text-slate-900" x-text="whoResult.bbPb.status"></p>
+                                    <p x-show="whoResult.bbPb.z !== null" class="text-[11px] font-sans text-[#2563EB] mt-0.5" x-text="'Z-score tepat: ' + (whoResult.bbPb.z >= 0 ? '+' : '') + whoResult.bbPb.z + ' SD'"></p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     {{-- Pemeriksaan Penunjang Full AI dari Foto (Slide 6-9) --}}
                     <div class="rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC]">
                         <button type="button" @click="showLabSection = !showLabSection"
                                 class="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-700 cursor-pointer">
-                            <span x-text="hasFourExamSlots ? 'Pemeriksaan Penunjang (Otomatis AI dari Foto): Lab Darah, Urin, EKG, Foto Toraks — 4 Slide' : 'Pemeriksaan Penunjang (Otomatis AI dari Foto): Lab Darah & Lab Urinalisa — 2 Slide'"></span>
+                            <span x-text="isPediatric ? 'Pemeriksaan Penunjang (Slides 16–19): Lab DL, Lab UL (1 & 2), dan Foto Radiologis' : (hasFourExamSlots ? 'Pemeriksaan Penunjang (Otomatis AI dari Foto): Lab Darah, Urin, EKG, Foto Toraks — 4 Slide' : 'Pemeriksaan Penunjang (Otomatis AI dari Foto): Lab Darah & Lab Urinalisa — 2 Slide')"></span>
                             <span class="text-[#2563EB]" x-text="showLabSection ? 'Sembunyikan ▲' : 'Buka Penunjang AI ▼'"></span>
                         </button>
                         <div x-show="showLabSection" x-cloak class="p-3.5 pt-2 border-t border-[#E2E8F0] bg-white space-y-3">
@@ -632,7 +1077,7 @@
                             <input type="hidden" name="lab_urine" :value="examResult.lab_urine">
                             <input type="hidden" name="morning_report_structured[lab_urine_impression]" :value="examResult.lab_urine_impression">
                             <input type="hidden" name="ekg_findings" :value="examResult.ekg_findings" :disabled="!hasFourExamSlots">
-                            <input type="hidden" name="cxr_findings" :value="examResult.cxr_findings" :disabled="!hasFourExamSlots">
+                            <input type="hidden" name="cxr_findings" :value="examResult.cxr_findings" :disabled="!(hasFourExamSlots || isPediatric)">
                             <input type="hidden" name="supporting_examination" :value="examResult.supporting_examination">
 
                             {{-- Banner Kontrol AI Penunjang --}}
@@ -661,8 +1106,8 @@
                                 {{-- 1. Lab Darah Lengkap & Kimia Darah (Slide 6) --}}
                                 <div class="p-3 rounded-[10px] border border-slate-200 bg-slate-50/50 space-y-2.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <label class="saas-label mb-0">1. Lab Darah Lengkap &amp; Kimia Darah <span class="text-[10px] font-normal text-slate-400">(Slide 6)</span></label>
-                                        <span x-cloak x-show="examResult.lab_blood || examResult.lab_chemistry_summary || examResult.lab_blood_impression" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Terisi AI</span>
+                                        <label class="saas-label mb-0">1. Lab Darah Lengkap &amp; Kimia Darah <span class="text-[10px] font-normal text-slate-400" x-text="isPediatric ? '(Slide 16)' : '(Slide 6)'"></span></label>
+                                        <span x-cloak x-show="examResult.lab_blood || examResult.lab_chemistry_summary || examResult.lab_blood_impression || (isPediatric && ped.lab_blood_impression_numbered)" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Terisi AI</span>
                                     </div>
                                     <div>
                                         <span class="text-[11px] font-medium text-slate-600">Foto Tabel Lab Darah:</span>
@@ -694,8 +1139,8 @@
                                 {{-- 2. Lab Urinalisa (Slide 7) --}}
                                 <div class="p-3 rounded-[10px] border border-slate-200 bg-slate-50/50 space-y-2.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <label class="saas-label mb-0">2. Lab Urinalisa <span class="text-[10px] font-normal text-slate-400">(Slide 7)</span></label>
-                                        <span x-cloak x-show="examResult.lab_urine || examResult.lab_urine_impression" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Terisi AI</span>
+                                        <label class="saas-label mb-0">2. Lab Urinalisa <span class="text-[10px] font-normal text-slate-400" x-text="isPediatric ? '(Slides 17–18)' : '(Slide 7)'"></span></label>
+                                        <span x-cloak x-show="examResult.lab_urine || examResult.lab_urine_impression || (isPediatric && (ped.lab_urine_impression_1 || ped.lab_urine_impression_2))" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Terisi AI</span>
                                     </div>
                                     <div>
                                         <span class="text-[11px] font-medium text-slate-600">Foto Tabel Urinalisa:</span>
@@ -740,24 +1185,52 @@
                                     </p>
                                 </div>
 
-                                {{-- 4. Pemeriksaan CXR IGD (Slide 9) --}}
-                                <div x-show="hasFourExamSlots" x-cloak class="p-3 rounded-[10px] border border-slate-200 bg-slate-50/50 space-y-2.5">
+                                {{-- 4. Pemeriksaan CXR IGD / Radiologis (Slide 9 / Slide 19) --}}
+                                <div x-show="hasFourExamSlots || isPediatric" x-cloak class="p-3 rounded-[10px] border border-slate-200 bg-slate-50/50 space-y-2.5">
                                     <div class="flex items-center justify-between gap-2">
-                                        <label class="saas-label mb-0">4. Pemeriksaan CXR IGD <span class="text-[10px] font-normal text-slate-400">(Slide 9)</span></label>
+                                        <label class="saas-label mb-0" x-text="isPediatric ? '3. Hasil Radiologis / Foto Thorax (Slide 19)' : '4. Pemeriksaan CXR IGD (Slide 9)'"></label>
                                         <span x-cloak x-show="examResult.cxr_findings" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Terisi AI</span>
                                     </div>
-                                    <input :disabled="!hasFourExamSlots" type="file" name="cxr_image" x-ref="manualCxr" @change="handleManualExamImage('cxr', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] py-1 bg-white">
+                                    <input :disabled="!(hasFourExamSlots || isPediatric)" type="file" name="cxr_image" x-ref="manualCxr" @change="handleManualExamImage('cxr', $event)" accept=".jpg,.jpeg,.png,image/jpeg,image/png" class="saas-input text-[11px] py-1 bg-white">
                                     <div x-cloak x-show="manualExamPreviews.cxr" class="relative rounded-lg border border-[#E2E8F0] bg-white p-1.5">
                                         <img :src="manualExamPreviews.cxr" alt="Preview CXR" class="w-full h-24 object-contain rounded">
                                         <button type="button" @click="clearManualExamImage('cxr', 'manualCxr')" class="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] cursor-pointer">Hapus Foto</button>
                                     </div>
-                                    <div x-show="examResult.cxr_findings" x-cloak class="text-xs bg-white rounded-[8px] border border-[#E2E8F0] p-2.5">
+                                    <div x-show="isPediatric" x-cloak>
+                                        <label class="saas-label">Interpretasi Radiologis (Slide 19)</label>
+                                        <textarea x-model="examResult.cxr_findings" rows="4" class="saas-input text-xs bg-white" placeholder="Foto thorax AP&#10;1. Cor: ...&#10;Kesan: ..."></textarea>
+                                    </div>
+                                    <div x-show="!isPediatric && examResult.cxr_findings" x-cloak class="text-xs bg-white rounded-[8px] border border-[#E2E8F0] p-2.5">
                                         <span class="block text-[10px] font-bold text-slate-400 uppercase mb-0.5">Interpretasi CXR (AI)</span>
                                         <p class="whitespace-pre-line text-slate-800" x-text="examResult.cxr_findings"></p>
                                     </div>
-                                    <p x-show="!examResult.cxr_findings" class="text-[11px] text-slate-500 italic bg-white/70 rounded-[8px] border border-dashed border-slate-200 p-2.5">
+                                    <p x-show="!isPediatric && !examResult.cxr_findings" class="text-[11px] text-slate-500 italic bg-white/70 rounded-[8px] border border-dashed border-slate-200 p-2.5">
                                         Unggah foto CXR / Rontgen Toraks — AI otomatis menyusun interpretasi Airway, Cor, Pulmo, dan Kesan.
                                     </p>
+                                </div>
+                            </div>
+
+                            {{-- Catatan Terstruktur Lab DL & UL untuk Pediatri (Slides 16-18 — diisi otomatis oleh AI) --}}
+                            <div x-show="isPediatric" x-cloak class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 rounded-[10px] border border-slate-200 bg-slate-50/60">
+                                <div class="md:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                                    <span class="text-[11px] font-bold text-[#1E293B] uppercase tracking-wide">Format Interpretasi Lab DL &amp; UL Per Parameter (Slides 16–18)</span>
+                                    <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-[#2563EB] border border-blue-200">Penjelasan Hasil Lab Otomatis oleh AI</span>
+                                </div>
+                                <div class="md:col-span-2">
+                                    <label class="saas-label">Interpretasi Lab DL Per Parameter (Slide 16 — Otomatis AI)</label>
+                                    <textarea name="morning_report_structured[pediatric][lab_blood_impression_numbered]" :disabled="!isPediatric" x-model="ped.lab_blood_impression_numbered" rows="4" class="saas-input text-xs bg-white" placeholder="Terisi otomatis oleh AI setelah foto Lab Darah dibaca (1. Parameter nilai — status: penjelasan klinis)..."></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Interpretasi Lab UL Bagian 1 (Slide 17 — Otomatis AI)</label>
+                                    <textarea name="morning_report_structured[pediatric][lab_urine_impression_1]" :disabled="!isPediatric" x-model="ped.lab_urine_impression_1" rows="4" class="saas-input text-xs bg-white" placeholder="Terisi otomatis oleh AI (makroskopik & kimia urine)..."></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Interpretasi Lab UL Bagian 2 (Slide 18 — Otomatis AI)</label>
+                                    <textarea name="morning_report_structured[pediatric][lab_urine_impression_2]" :disabled="!isPediatric" x-model="ped.lab_urine_impression_2" rows="4" class="saas-input text-xs bg-white" placeholder="Terisi otomatis oleh AI (mikroskopik / sedimen urine)..."></textarea>
+                                </div>
+                                <div class="md:col-span-2">
+                                    <label class="saas-label">Metode Pengambilan Spesimen Urine (Slides 17–18)</label>
+                                    <input type="text" name="morning_report_structured[pediatric][urine_collection_method]" :disabled="!isPediatric" x-model="ped.urine_collection_method" class="saas-input text-xs bg-white" placeholder="Diambil melalui kateter urin">
                                 </div>
                             </div>
 
@@ -787,14 +1260,14 @@
                     {{-- Hidden inputs synced with AI-generated Assessment & Planning --}}
                     <input type="hidden" name="temporary_problem_list" :value="apResult.temporary_problem_list">
                     <input type="hidden" name="permanent_problem_list" :value="apResult.permanent_problem_list">
-                    <input type="hidden" name="diagnosis" :value="apResult.diagnosis">
+                    <input type="hidden" name="diagnosis" :disabled="isPediatric" :value="apResult.diagnosis">
                     <input type="hidden" name="diagnostic_plan" :value="apResult.diagnostic_plan">
                     <input type="hidden" name="therapy" :value="apResult.therapy">
                     <input type="hidden" name="monitoring_plan" :value="apResult.monitoring_plan">
                     <input type="hidden" name="education" :value="apResult.education">
                     <input type="hidden" name="medication_plan" :value="apResult.medication_plan">
-                    <input type="hidden" name="secondary_diagnoses" :value="apResult.secondary_diagnoses">
-                    <input type="hidden" name="complication_diagnoses" :value="apResult.complication_diagnoses">
+                    <input type="hidden" name="secondary_diagnoses" :disabled="isPediatric" :value="apResult.secondary_diagnoses">
+                    <input type="hidden" name="complication_diagnoses" :disabled="isPediatric" :value="apResult.complication_diagnoses">
                     <input type="hidden" name="differential_diagnosis" :value="apResult.differential_diagnosis">
                     <input type="hidden" name="follow_up_plan" :value="apResult.follow_up_plan">
 
@@ -835,8 +1308,8 @@
 
                     <div x-cloak x-show="apError" class="p-3 rounded-[10px] border border-rose-200 bg-rose-50 text-xs text-rose-800" x-text="apError"></div>
 
-                    {{-- Empty State sebelum AI digenerate --}}
-                    <div x-show="!hasApResult" class="p-6 rounded-[12px] border border-dashed border-slate-300 bg-[#F8FAFC] text-center space-y-2">
+                    {{-- Empty State sebelum AI digenerate (Non-Pediatri) --}}
+                    <div x-show="!isPediatric && !hasApResult" class="p-6 rounded-[12px] border border-dashed border-slate-300 bg-[#F8FAFC] text-center space-y-2">
                         <div class="w-10 h-10 rounded-[10px] bg-blue-50 text-[#2563EB] border border-blue-100 flex items-center justify-center mx-auto">
                             <i data-lucide="bot" class="w-5 h-5"></i>
                         </div>
@@ -846,8 +1319,8 @@
                         </p>
                     </div>
 
-                    {{-- Preview Read-Only Hasil AI --}}
-                    <div x-show="hasApResult" x-cloak class="space-y-4">
+                    {{-- Preview Read-Only Hasil AI (Non-Pediatri) --}}
+                    <div x-show="!isPediatric && hasApResult" x-cloak class="space-y-4">
                         <div class="p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
                             <p class="text-xs font-bold text-[#2563EB] uppercase tracking-wide">Daftar Masalah (Slide 10–11)</p>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -935,6 +1408,70 @@
                         </div>
                     </div>
 
+                    {{-- PEDIATRI: Form Problem List, Assessment, dan Tabel Planning (Slides 20–24) --}}
+                    <div x-show="isPediatric" x-cloak class="space-y-4">
+                        <div class="p-3.5 rounded-[10px] bg-[#F8FAFC] border border-[#E2E8F0] space-y-2">
+                            <label class="saas-label">Problem List (Slide 20 — satu masalah per baris)</label>
+                            <textarea name="morning_report_structured[pediatric][problem_list]" :disabled="!isPediatric" x-model="ped.problem_list" rows="4" class="saas-input text-xs bg-white" placeholder="GEA dengan dehidrasi berat&#10;Hipokalemi&#10;Bakteriuria susp. ISK&#10;Ekskoriasi OUE"></textarea>
+                        </div>
+
+                        <div class="p-3.5 rounded-[10px] border border-blue-200 bg-blue-50/30 space-y-3">
+                            <p class="text-xs font-bold text-[#1E293B] uppercase tracking-wide">Assessment (Slide 21)</p>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                <div>
+                                    <label class="saas-label">Diagnosis Utama</label>
+                                    <textarea name="diagnosis" :disabled="!isPediatric" x-model="apResult.diagnosis" rows="3" class="saas-input text-xs bg-white" placeholder="GEA + dehidrasi berat"></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Diagnosis Penyerta / Sekunder</label>
+                                    <textarea name="secondary_diagnoses" :disabled="!isPediatric" x-model="apResult.secondary_diagnoses" rows="3" class="saas-input text-xs bg-white" placeholder="Hipokalemi (3,1)&#10;Bakteriuria susp ISK"></textarea>
+                                </div>
+                                <div>
+                                    <label class="saas-label">Diagnosis Komplikasi</label>
+                                    <textarea name="complication_diagnoses" :disabled="!isPediatric" x-model="apResult.complication_diagnoses" rows="3" class="saas-input text-xs bg-white" placeholder="Ekskoriasi OUE"></textarea>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <p class="text-xs font-bold text-[#1E293B] uppercase tracking-wide">Tabel Planning (Slides 22–24)</p>
+                                <span class="text-[11px] text-slate-500">Baris 1 → Slide 22, Baris 2 → Slide 23, Baris 3–4 → Slide 24</span>
+                            </div>
+
+                            <template x-for="(plan, pIdx) in ped.plans" :key="pIdx">
+                                <div class="p-3.5 rounded-[10px] border border-[#E2E8F0] bg-white space-y-2.5">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="text-xs font-bold text-[#2563EB]" x-text="'Masalah #' + (pIdx + 1) + ' (' + (pIdx === 0 ? 'Slide 22' : (pIdx === 1 ? 'Slide 23' : 'Slide 24')) + ')'"></span>
+                                        <input type="hidden" :name="'morning_report_structured[pediatric][plans][' + pIdx + '][no]'" :disabled="!isPediatric" x-model="plan.no">
+                                    </div>
+                                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                        <div>
+                                            <label class="saas-label">Problem</label>
+                                            <textarea :name="'morning_report_structured[pediatric][plans][' + pIdx + '][problem]'" :disabled="!isPediatric" x-model="plan.problem" rows="3" class="saas-input text-xs" placeholder="Nama masalah / diagnosis..."></textarea>
+                                        </div>
+                                        <div>
+                                            <label class="saas-label">Planning Diagnostik</label>
+                                            <textarea :name="'morning_report_structured[pediatric][plans][' + pIdx + '][diagnostic]'" :disabled="!isPediatric" x-model="plan.diagnostic" rows="3" class="saas-input text-xs" placeholder="-"></textarea>
+                                        </div>
+                                        <div>
+                                            <label class="saas-label">Planning Terapi</label>
+                                            <textarea :name="'morning_report_structured[pediatric][plans][' + pIdx + '][therapy]'" :disabled="!isPediatric" x-model="plan.therapy" rows="3" class="saas-input text-xs" placeholder="Infus, obat, dosis..."></textarea>
+                                        </div>
+                                        <div>
+                                            <label class="saas-label">Planning Monitoring</label>
+                                            <textarea :name="'morning_report_structured[pediatric][plans][' + pIdx + '][monitoring]'" :disabled="!isPediatric" x-model="plan.monitoring" rows="2" class="saas-input text-xs" placeholder="Keluhan, TTV, diuresis..."></textarea>
+                                        </div>
+                                        <div class="md:col-span-2">
+                                            <label class="saas-label">Planning Edukasi</label>
+                                            <textarea :name="'morning_report_structured[pediatric][plans][' + pIdx + '][education]'" :disabled="!isPediatric" x-model="plan.education" rows="2" class="saas-input text-xs" placeholder="KIE keluarga terkait terapi &amp; tanda bahaya..."></textarea>
+                                        </div>
+                                    </div>
+                                </div>
+                            </template>
+                        </div>
+                    </div>
+
                     @if(isset($selectedTemplate) && $selectedTemplate && $soapRecord === null)
                         <input type="hidden" name="preferred_ppt_template_id" value="{{ $selectedTemplate->id }}">
                     @elseif(isset($templates) && $templates->isNotEmpty())
@@ -1000,9 +1537,199 @@ function soapFormManager(config) {
         patientMode: config.patientMode || 'new',
         selectedTemplateId: config.selectedTemplateId || '',
         templateExamSlotMap: config.templateExamSlotMap || {},
+        templatePediatricMap: config.templatePediatricMap || {},
+        get isPediatric() {
+            return !!this.templatePediatricMap[String(this.selectedTemplateId)];
+        },
         get hasFourExamSlots() {
+            if (this.isPediatric) return false;
             const val = this.templateExamSlotMap[String(this.selectedTemplateId)];
             return val === undefined ? true : !!val;
+        },
+        ped: (() => {
+            const src = config.initialPed || {};
+            const blankPlans = [1, 2, 3, 4].map((n) => ({
+                no: String(n),
+                problem: '',
+                diagnostic: '',
+                therapy: '',
+                monitoring: '',
+                education: '',
+            }));
+            const plans = Array.isArray(src.plans) && src.plans.length === 4
+                ? src.plans.map((p, i) => ({
+                    no: String(p?.no ?? (i + 1)),
+                    problem: p?.problem || '',
+                    diagnostic: p?.diagnostic || '',
+                    therapy: p?.therapy || '',
+                    monitoring: p?.monitoring || '',
+                    education: p?.education || '',
+                }))
+                : blankPlans;
+            return {
+                case_title: 'Kasus 1',
+                dob: '',
+                age_years: '',
+                age_months: '',
+                age_days: '',
+                mother_name: '',
+                mother_age: '',
+                mother_education: '',
+                mother_occupation: '',
+                father_name: '',
+                father_age: '',
+                father_education: '',
+                father_occupation: '',
+                hpi_part_1: '',
+                hpi_part_2: '',
+                immunization_history: '',
+                prenatal_history: '',
+                natal_history: '',
+                neonatal_history: '',
+                feeding_asi: '',
+                feeding_sufor: '',
+                feeding_mpasi: '',
+                feeding_family: '',
+                dev_gross_motor: '',
+                dev_fine_motor: '',
+                dev_speech: '',
+                dev_social: '',
+                igd_hr_auscultation: '',
+                ward_name: 'SERUNI',
+                ward_general_condition: '',
+                ward_gcs: '',
+                ward_illness_severity: '',
+                ward_bp: '',
+                ward_temp: '',
+                ward_hr: '',
+                ward_rr: '',
+                ward_spo2: '',
+                weight_kg: '',
+                height_cm: '',
+                head_circumference_cm: '',
+                muac_cm: '',
+                ward_exam_head_neck: '',
+                ward_exam_thorax: '',
+                ward_exam_abdomen: '',
+                ward_exam_extremities: '',
+                ward_exam_genitalia: '',
+                patient_physical_exam_note: '',
+                lab_blood_impression_numbered: '',
+                lab_urine_impression_1: '',
+                lab_urine_impression_2: '',
+                urine_collection_method: 'Diambil melalui kateter urin',
+                problem_list: '',
+                ...src,
+                plans,
+            };
+        })(),
+        whoCompactLms: config.whoCompactLms || {},
+        whoPatientName: '',
+        whoPatientGender: 'L',
+        whoResult: {
+            sex: '1',
+            ageMonths: 0,
+            totalDays: 0,
+            bbU: { indicator: 'BB/U', z: null, range: '-', status: 'Isi BB & usia' },
+            pbU: { indicator: 'PB/U', z: null, range: '-', status: 'Isi PB/TB & usia' },
+            bbPb: { indicator: 'BB/PB', z: null, range: '-', status: 'Isi BB & PB/TB' },
+        },
+        get whoBannerText() {
+            const name = this.whoPatientName || 'An. ...';
+            const y = parseInt(this.ped.age_years || '0', 10) || 0;
+            const m = parseInt(this.ped.age_months || '0', 10) || 0;
+            const d = parseInt(this.ped.age_days || '0', 10) || 0;
+            const parts = [];
+            if (y > 0) parts.push(`${y} tahun`);
+            if (m > 0 || y > 0) parts.push(`${m} bulan`);
+            if (d > 0 || parts.length === 0) parts.push(`${d} hari`);
+            const ageLabel = parts.join(' ');
+            const gLabel = this.whoPatientGender === 'P' ? 'Perempuan' : 'Laki-laki';
+            const bb = String(this.ped.weight_kg || '-').trim().replace('.', ',') || '-';
+            const pb = String(this.ped.height_cm || '-').trim().replace('.', ',') || '-';
+            const pbCode = (y * 12 + m) < 24 ? 'PB' : 'TB';
+            return `${name} / ${ageLabel} / ${gLabel} / BB ${bb} kg / ${pbCode} ${pb} cm`;
+        },
+        init() {
+            this.$watch('selectedTemplateId', () => {
+                if (this.isPediatric) {
+                    this.$nextTick(() => this.recalcWhoGrowth());
+                }
+            });
+            this.$watch('activeStep', (step) => {
+                if (step === 'objective' && this.isPediatric) {
+                    this.$nextTick(() => this.recalcWhoGrowth());
+                }
+            });
+            this.$watch('showAllSteps', (val) => {
+                if (val && this.isPediatric) {
+                    this.$nextTick(() => this.recalcWhoGrowth());
+                }
+            });
+            this.$nextTick(() => {
+                if (this.isPediatric) {
+                    this.recalcWhoGrowth();
+                }
+            });
+        },
+        syncPediatricAgeFromDob() {
+            if (!this.ped.dob) {
+                this.recalcWhoGrowth();
+                return;
+            }
+            const dob = new Date(this.ped.dob + 'T00:00:00');
+            const examStr = document.getElementById('field_exam_date')?.value || config.defaultExamDate;
+            const exam = examStr ? new Date(examStr + 'T00:00:00') : new Date();
+            if (Number.isNaN(dob.getTime()) || Number.isNaN(exam.getTime()) || exam < dob) {
+                this.recalcWhoGrowth();
+                return;
+            }
+            let y = exam.getFullYear() - dob.getFullYear();
+            let m = exam.getMonth() - dob.getMonth();
+            let d = exam.getDate() - dob.getDate();
+            if (d < 0) {
+                m -= 1;
+                const prevMonthLastDay = new Date(exam.getFullYear(), exam.getMonth(), 0).getDate();
+                d += prevMonthLastDay;
+            }
+            if (m < 0) {
+                y -= 1;
+                m += 12;
+            }
+            this.ped.age_years = String(Math.max(0, y));
+            this.ped.age_months = String(Math.max(0, m));
+            this.ped.age_days = String(Math.max(0, d));
+            this.recalcWhoGrowth();
+        },
+        recalcWhoGrowth() {
+            this.whoPatientName = document.getElementById('field_new_patient_name')?.value?.trim() || '';
+            this.whoPatientGender = document.getElementById('field_new_patient_gender')?.value || 'L';
+            const years = parseInt(this.ped.age_years || '0', 10) || 0;
+            const months = parseInt(this.ped.age_months || '0', 10) || 0;
+            const days = parseInt(this.ped.age_days || '0', 10) || 0;
+            const parseNum = (v) => {
+                const s = String(v ?? '').replace(',', '.').trim();
+                const n = parseFloat(s);
+                return Number.isFinite(n) && n > 0 ? n : null;
+            };
+            const weightKg = parseNum(this.ped.weight_kg);
+            const heightCm = parseNum(this.ped.height_cm);
+            if (!window.WhoGrowthEngine) return;
+            const res = window.WhoGrowthEngine.calculate(
+                this.whoCompactLms,
+                this.whoPatientGender,
+                years,
+                months,
+                days,
+                weightKg,
+                heightCm
+            );
+            this.whoResult = res;
+            this.$nextTick(() => {
+                window.WhoGrowthEngine.drawChart(this.$refs.whoCanvasBbU, this.whoCompactLms, 'bb_u', res.sex, res.ageMonths, weightKg, heightCm);
+                window.WhoGrowthEngine.drawChart(this.$refs.whoCanvasPbU, this.whoCompactLms, 'pb_u', res.sex, res.ageMonths, weightKg, heightCm);
+                window.WhoGrowthEngine.drawChart(this.$refs.whoCanvasBbPb, this.whoCompactLms, 'bb_pb', res.sex, res.ageMonths, weightKg, heightCm);
+            });
         },
         activeStep: 'patient',
         showAllSteps: false,
@@ -1019,6 +1746,9 @@ function soapFormManager(config) {
             cxr: null,
         },
         manualExamFileCount: 0,
+        physicalExamPreview: config.initialPhysicalExamImageUrl || null,
+        physicalExamObjectUrl: null,
+        removePhysicalExamImage: false,
         examResult: (() => {
             const src = config.initialExam || {};
             return {
@@ -1305,6 +2035,123 @@ function soapFormManager(config) {
         },
         getManualSampleCases() {
             return {
+                manualPediatricComplete: {
+                    fields: {
+                        patient_name: 'An. A.J.K',
+                        medical_record_number: 'RM-2026-0714',
+                        gender: 'L',
+                        address: 'KAPAS LOR 2 NO.27.',
+                        department: 'IGD dan SERUNI',
+                        exam_date: '2026-12-12',
+                        anamnesis_type: 'Heteroanamnesis (Ibu Kandung)',
+                        chief_complaint: 'Diare cair berulang disertai demam, muntah, dan tampak lemas',
+                        history_of_present_illness: "Pasien rujukan puskesmas datang diantar orangtuanya ke IGD RSUD Dr. Soetomo dengan keluhan diare cair berulang.\nPasien dikeluhkan muntah sebanyak 4x hari ini sebelum ke RS.\nKeluhan disertai demam sejak 2 hari sebelum masuk rumah sakit, suhu naik turun, turun hanya bila minum parasetamol.\nOrang tua juga mengeluhkan anaknya tampak lemas.\nPasien tampak malas minum namun saat diberikan air pasien meminum dengan lahap.\nIbu pasien mengatakan pasien tidak banyak kencing terlihat dari popok yang cenderung kering.\nRiwayat berpergian disangkal\nRiwayat konsumsi makanan laut disangkal",
+                        past_medical_history: "Riwayat Kejang (-), Asma (-), Riwayat Batuk lama (-), Riwayat kontak dengan pasien TB (-)\nRiwayat alergi : (-)",
+                        hospitalization_history: "Riwayat opname : (-)\nRiwayat operasi : (-)",
+                        family_history: 'Keluarga tidak memiliki keluhan serupa',
+                        allergy_history: '',
+                        general_condition: 'Tampak lemas',
+                        gcs: '4-5-6',
+                        temperature: '38,6',
+                        heart_rate: '130',
+                        respiratory_rate: '35',
+                        oxygen_saturation: '98% free air',
+                        blood_pressure: '90/60',
+                        exam_head_neck: "Konjungtiva anemis (-/-), sklera ikterik (-/-), sianosis (-), dyspneu (-)\nMata tampak cekung (+/+)\nFaring hiperemis (+), Pembesaran tonsil (T1/T1)\nPembesaran KGB (-) di daerah colli/mandibular/auricula",
+                        exam_thorax: "Pulmo : Normochest, gerak dinding dada simetris, retraksi (-) subcostal/intercostal/suprasternal, Rh (-/-), Wh (-/-)\nCor : Ictus cordis tampak dan teraba di ICS IV midclavicula line sinistra, S1S2 tunggal, regular, murmur (-), gallop (-)",
+                        exam_abdomen: "Inspeksi : Datar, supel\nAuskultasi : Bising usus meningkat 14x/menit\nPalpasi : Turgor kulit kembali >2 detik, nyeri tekan (-) di semua kuadran abdomen, hepar dan lien tak teraba\nPerkusi : Timpani, shifting dullness (-)",
+                        exam_extremities: "Akral hangat kering pucat di keempat ekstremitas\nCRT > 2 detik\nEdema (-/-) di keempat ekstremitas",
+                        cxr_findings: "Foto thorax AP\n1. Cor : Besar dan bentuk kesan normal\n2. Pulmo : Tak tampak kelainan\n3. Sinus Phrenicocostalis kanan kiri tajam\n4. Hemidiafragma kanan dan kiri normal\n5. Tulang-tulang dan soft tissue tidak tampak kelainan\nKesan : Cor dan Pulmo tak tampak kelainan",
+                        diagnosis: 'GEA + dehidrasi berat',
+                        secondary_diagnoses: "Hipokalemi (3,1)\nBakteriuria susp ISK",
+                        complication_diagnoses: 'Ekskoriasi OUE',
+                    },
+                    ped: {
+                        case_title: 'Kasus 1',
+                        dob: '2026-04-28',
+                        age_years: '0',
+                        age_months: '7',
+                        age_days: '14',
+                        mother_name: 'Ny. S.M',
+                        mother_age: '36 tahun',
+                        mother_education: 'SMP',
+                        mother_occupation: 'IRT',
+                        father_name: 'Tn. R',
+                        father_age: '36 tahun',
+                        father_education: 'SMP',
+                        father_occupation: 'Teknisi AC',
+                        immunization_history: "Hb 0, BCG, Polio 1,2,3,4, Pentabio 1,2,3, PCV 1,2, Campak (-) karena sakit.",
+                        prenatal_history: "Anak kedua, rutin kontrol ke bidan 1x/bulan, selama hamil ibu rutin mengonsumsi vitamin penambah darah dan folat, hipertensi disangkal, diabetes disangkal, mual muntah berlebih (-).",
+                        natal_history: "Lahir secara SC a/i BSC, ditolong oleh dr SpOG, lahir langsung menangis, usia gestasi 38-39 minggu, berat lahir 3300 g, panjang lahir 49 cm.",
+                        neonatal_history: "Selama neonatus pasien dirawat bersama dengan ibu, tidak tampak kuning, langsung menyusu setelah lahir, riwayat perawatan NICU (-), tali pusat putus setelah 7 hari.",
+                        feeding_asi: "Eksklusif sampai usia 6 bulan.",
+                        feeding_sufor: "Mulai minum susu formula sejak usia 6 bulan.",
+                        feeding_mpasi: "MPASI dimulai usia 6 bulan (nasi saring/bubur lembut dengan protein hewani).",
+                        feeding_family: "Belum makan makanan keluarga.",
+                        dev_gross_motor: "Tengkurap usia 4 bulan, duduk dengan bantuan saat ini (7 bulan).",
+                        dev_fine_motor: "Meraih dan memindahkan benda antar tangan.",
+                        dev_speech: "Mengoceh suku kata (babbling).",
+                        dev_social: "Tersenyum sosial, mengenali orang tua.",
+                        ward_name: 'SERUNI',
+                        ward_general_condition: 'Tampak lemas membaik, rewel minimal',
+                        ward_gcs: '4-5-6',
+                        ward_illness_severity: 'Sakit sedang',
+                        ward_bp: '90/60 mmHg',
+                        ward_temp: '36,9 °C',
+                        ward_hr: '126 x/menit, reguler',
+                        ward_rr: '38 x/menit, reguler',
+                        ward_spo2: '98% free air',
+                        weight_kg: '8.5',
+                        height_cm: '70',
+                        head_circumference_cm: '45',
+                        muac_cm: '17',
+                        ward_exam_head_neck: "Konjungtiva anemis (-/-), sklera ikterik (-/-), sianosis (-), dyspneu (-)\nMata cowong (-/-)\nFaring hiperemis (-)",
+                        ward_exam_thorax: "Pulmo : Normochest, gerak dinding dada simetris, retraksi (-)\nCor : S1S2 tunggal, murmur (-), gallop (-)",
+                        ward_exam_abdomen: "Inspeksi : Datar, supel\nAuskultasi : Bising usus meningkat 10x/menit\nPalpasi : Turgor kulit kembali <2 detik, nyeri tekan (-)",
+                        ward_exam_extremities: "Akral hangat kering merah di keempat ekstremitas\nCRT <2 detik, Edema (-/-)",
+                        ward_exam_genitalia: "Pasien terpasang kateter urine\nTampak ekskoriasi pada orifisium uretra eksterna (OUE)",
+                        patient_physical_exam_note: "Tampak kateter urin terpasang, produksi urin (+), tampak kemerahan dan ekskoriasi ringan pada sekitar meatus uretra eksterna.",
+                        lab_blood_impression_numbered: "1. Eosinofil 0,2% — rendah: dapat dijumpai pada respons stres akut atau infeksi bakteri akut.\n2. Neutrofil 62,1% — meningkat relatif terhadap nilai rujukan usia bayi.\n3. Limfosit 22,5% — relatif menurun dibandingkan dominasi limfosit normal pada bayi.\n4. MCV 76,5 fL dan MCH 24,5 pg — mikrositik hipokrom ringan.\n5. RDW-CV 14,7% — sedikit meningkat (anisositosis ringan).\n6. K+ 3,1 mmol/L — hipokalemia ringan sekunder akibat diare/muntah.\n7. Albumin 4,8 g/dL — dalam batas normal.",
+                        lab_urine_impression_1: "1. Warna urine kuning tua keruh — menunjukkan konsentrasi urine pekat akibat dehidrasi serta kemungkinan piuria/bakteriuria.\n2. Berat jenis 1,030 — meningkat, mendukung dehidrasi.\n3. Leukosit esterase +3 — leukosituria bermakna.\n4. Nitrit (+) — mendukung adanya bakteriuria / kemungkinan ISK.\n5. Protein +1, keton +2 — ketonuria terkait dehidrasi dan asupan kurang.",
+                        lab_urine_impression_2: "1. Leukosit sedimen >50/LPB — piuria signifikan.\n2. Bakteri positif (+) banyak — bakteriuria.\n3. Sel epitel (+) — evaluasi ulang kebersihan spesimen / ulangi kultur urine.",
+                        urine_collection_method: 'Diambil melalui kateter urin',
+                        problem_list: "GEA dengan dehidrasi berat\nHipokalemi\nBakteriuria susp. ISK\nEkskoriasi OUE",
+                        plans: [
+                            {
+                                no: '1',
+                                problem: 'GEA + Dehidrasi Berat',
+                                diagnostic: 'DL, Elektrolit, Feses lengkap, Evaluasi hidrasi berkala',
+                                therapy: "Rehidrasi IV Ringer Laktat 30 ml/kg dalam 1 jam dilanjut 70 ml/kg dalam 5 jam\nZinc 20 mg PO 1x1\nOralit 10 ml/kg tiap BAB cair",
+                                monitoring: 'Keluhan, tanda vital, tanda dehidrasi, balance cairan, diuresis/6 jam',
+                                education: 'KIE orang tua lanjutkan ASI/MPASI bertahap, jaga kebersihan botol/tangan, kenali tanda bahaya dehidrasi berulang',
+                            },
+                            {
+                                no: '2',
+                                problem: 'Hipokalemi (3,1 mmol/L)',
+                                diagnostic: 'Cek ulang elektrolit serum pasca rehidrasi',
+                                therapy: "Koreksi KCl dalam cairan rumatan sesuai kebutuhan (2–3 mEq/kgBB/hari) dan pemantauan EKG",
+                                monitoring: 'Keluhan lemas, irama jantung, kadar kalium serum ulang',
+                                education: 'Edukasi orang tua pentingnya asupan cairan & makanan kaya kalium setelah muntah berkurang',
+                            },
+                            {
+                                no: '3',
+                                problem: 'Bakteriuria susp. ISK',
+                                diagnostic: 'Kultur urine & tes kepekaan antibiotik dari kateter steril, USG ginjal-saluran kemih bila perlu',
+                                therapy: "Pertimbangkan antibiotik empiris Ampisilin IV 50 mg/kg/kali tiap 8 jam atau Seftriakson IV sesuai hasil kultur",
+                                monitoring: 'Suhu tubuh, karakteristik urine, demam, hasil kultur urine',
+                                education: 'Edukasi keluarga mengenai penyebab ISK pada bayi, pentingnya menjaga higienitas popok, dan kepatuhan antibiotik',
+                            },
+                            {
+                                no: '4',
+                                problem: 'Ekskoriasi OUE',
+                                diagnostic: 'Evaluasi lokal area perineum/OUE',
+                                therapy: "Kompres NaCl 0,9% hangat, salep topikal pelindung kulit / barrier cream bila perlu",
+                                monitoring: 'Perbaikan kemerahan, tanda infeksi sekunder lokal, kenyamanan BAK',
+                                education: 'Ganti popok segera setelah BAK/BAB, bersihkan dari arah depan ke belakang, hindari tisu beralkohol',
+                            },
+                        ],
+                    },
+                },
                 manualDmComplete: {
                     fields: {
                         patient_name: 'Ny. Contoh (Fiktif)',
@@ -1460,6 +2307,87 @@ function soapFormManager(config) {
         },
         getNotesSampleCases() {
             return {
+                notesPediatricComplete: {
+                    raw: `Anamnesis Pediatri 12/12/2026
+1. Nama Anak: An. A.J.K
+2. Tgl Lahir: 2026-04-28
+3. No RM: RM-2026-0714
+4. Jenis Kelamin: Laki-laki
+5. Alamat: KAPAS LOR 2 NO.27.
+6. Ruangan: IGD dan SERUNI
+7. Jenis Anamnesis: Heteroanamnesis (Ibu & ayah pasien)
+8. Ibu: Ny. S.M | Usia: 36 tahun | Pendidikan: SMP | Pekerjaan: IRT
+Ayah: Tn. R | Usia: 36 tahun | Pendidikan: SMP | Pekerjaan: Teknisi AC
+9. Keluhan Utama: BAB cair berulang disertai demam, muntah, dan tampak lemas
+10. Riwayat Penyakit Sekarang:
+- Pasien rujukan puskesmas datang diantar orang tuanya ke IGD dengan keluhan BAB cair sejak 4 jam SMRS sebanyak 7 kali, lendir (+), ampas (+), darah (-).
+- Keluhan disertai demam sejak 2 hari SMRS, suhu naik turun, turun hanya bila minum parasetamol; riwayat kejang selama demam disangkal.
+- Pasien muntah sebanyak 4 kali sebelum masuk rumah sakit, cairan putih seperti susu tanpa darah.
+- Ibu pasien mengatakan anak tampak semakin lemas sejak pagi, nafsu makan dan minum menurun, serta popok terasa lebih ringan dari biasanya.
+- Riwayat bepergian maupun konsumsi makanan baru atau pergantian susu formula disangkal.
+11. RPD / Alergi:
+- Riwayat kejang (-), asma (-), batuk lama (-), kontak pasien TB (-).
+- Riwayat alergi makanan dan obat-obatan disangkal.
+12. Riwayat Pengobatan: Sekitar 3,5 jam SMRS sempat berobat ke klinik mendapat obat puyer dan sirup 1 kali, belum ada perbaikan.
+13. Riwayat Penyakit Keluarga: Keluarga tidak memiliki keluhan serupa dan riwayat TB dalam keluarga disangkal.
+14. Riwayat MRS / Operasi: mrs (-) op (-)
+15. Riwayat Imunisasi: Hb 0 saat lahir; imunisasi lanjutan belum dilakukan karena kekhawatiran orang tua.
+16. Riwayat Prenatal: Anak kedua, rutin kontrol ANC di bidan 1x/bulan, konsumsi vitamin folat & tambah darah, hipertensi (-) DM (-).
+17. Riwayat Natal: Lahir secara SC a/i BSC, UK 38-39 minggu, langsung menangis kuat, BBL 3300 g, PBL 49 cm.
+18. Riwayat Neonatal: Rawat gabung bersama ibu, kuning (-), perawatan NICU (-).
+19. Riwayat Pemberian Makan:
+- ASI: Eksklusif sejak lahir sampai usia 6 bulan.
+- SUFOR: Mulai minum susu formula sejak usia 6 bulan on demand.
+- MPASI: Mulai usia 6 bulan, bubur lembut dengan protein hewani 2x/hari.
+- Makanan Keluarga: Pasien belum mendapatkan makanan keluarga.
+20. Riwayat Tumbuh Kembang:
+- Motorik Kasar: Tengkurap usia 4 bulan, duduk dengan bantuan saat ini (7 bulan).
+- Motorik Halus: Mampu meraih dan memindahkan benda antar tangan.
+- Kemampuan Berbicara: Mengoceh suku kata sederhana (babbling).
+- Kemampuan Sosial: Tersenyum sosial dan mengenali orang tua.
+21. Riwayat Psikososial: Anak kedua, tinggal bersama kedua orang tua di rumah dengan ventilasi & pencahayaan baik, sumber air PDAM.
+22. Pemeriksaan Fisik IGD
+- Keadaan Umum: Lemah
+- GCS: E3V2M4 (9)
+- TTV:
+  Suhu: 38.6
+  HR: 180
+  RR: 34
+  SpO2: 96
+  TD: 90/60
+- Kepala / Leher: A/I/C/D -/-/-/+, mata cowong (+/+), pernapasan cuping hidung (+)
+- Thorax: Cor S1S2 tunggal murmur (-) gallop (-); Pulmo vesikuler +/+ Rh -/- Wh -/-
+- Abdomen: Datar supel, bising usus meningkat 14x/menit, timpani (+), turgor kulit menurun >2 detik
+- Ekstremitas: Akral hangat kering pucat, CRT > 2 detik, edema -/-
+23. Pemeriksaan Fisik Ruangan (SERUNI) & Antropometri
+- BB: 8.5 kg | PB: 70 cm | LK: 45 cm | LILA: 17 cm
+- KU Ruangan: Baik | Keadaan Sakit: Sedang
+- GCS Ruangan: Compos Mentis pGCS E4V5M6 (15)
+- TD Ruangan: 90/55 mmHg | Suhu Ruangan: 37,9 °C | HR Ruangan: 126 x/menit reguler | RR Ruangan: 38 x/menit | SpO2 Ruangan: 98% free air
+- Kepala/Leher Ruangan: Mata cowong (+/+), faring hiperemis (-), tonsil T1/T1
+- Thorax Ruangan: Cor S1S2 tunggal, Pulmo vesikuler +/+
+- Abdomen Ruangan: Datar supel, BU 37x/menit, turgor membaik <2 detik
+- Ekstremitas Ruangan: Akral hangat kering merah, CRT <2 detik, edema -/-
+- Genitalia: Terpasang kateter urine, tampak ekskoriasi pada orifisium uretra eksternum.
+- Pemeriksaan Fisik Pasien: Tampak kateter urin terpasang, kemerahan (eritema) dan ekskoriasi superfisial pada sekitar meatus uretra eksterna, tanpa edema.
+24. Problem List:
+- BAB cair berulang & muntah
+- Dehidrasi berat
+- Hipokalemi (3,1 mmol/L)
+- Bakteriuria susp. ISK
+- Ekskoriasi OUE
+25. Assessment:
+- Dx Utama: Gastroenteritis Akut
+- Dx Penyerta: Hipokalemi (3,1); Bakteriuria susp. ISK
+- Dx Komplikasi: Dehidrasi Berat`,
+                    anamnesis_type: 'Heteroanamnesis (Ibu & ayah pasien)',
+                    gender: 'L',
+                },
+                notesPediatricShort: {
+                    raw: 'An. Raka (Fiktif), L, lahir 2025-05-10, BB 9 kg, PB 73 cm, KU demam & diare cair 6x sejak pagi, muntah 3x, tampak lemas, rpd/alergi tidak ada, hr 145 suhu 38.8 rr 34 spo2 97',
+                    anamnesis_type: 'Heteroanamnesis (Ibu & ayah pasien)',
+                    gender: 'L',
+                },
                 notesShort: {
                     raw: 'nama rizki umur 19 keluhan mual muntah sejak pagi riwayat maag tidak ada alergi td 110/70 nadi 88 suhu 36.8',
                     anamnesis_type: 'Autoanamnesis',
@@ -1643,6 +2571,10 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                 const el = document.getElementById('field_' + key);
                 if (el) el.value = '';
             });
+            ['ped_hpi', 'ped_pmh'].forEach((id) => {
+                const el = document.getElementById('field_' + id);
+                if (el) el.value = '';
+            });
             this.clearPhysicalExamChecklist();
             this.examResult = {
                 lab_blood: '',
@@ -1695,11 +2627,27 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
             if (!sample || !sample.fields) return;
             this.resetFormClinicalFields();
             this.populateFormFields(sample.fields);
+            if (sample.ped && typeof sample.ped === 'object') {
+                const clonedPlans = Array.isArray(sample.ped.plans)
+                    ? sample.ped.plans.map((p, i) => ({
+                        no: String(p?.no ?? (i + 1)),
+                        problem: p?.problem || '',
+                        diagnostic: p?.diagnostic || '',
+                        therapy: p?.therapy || '',
+                        monitoring: p?.monitoring || '',
+                        education: p?.education || '',
+                    }))
+                    : this.ped.plans;
+                Object.assign(this.ped, sample.ped, { plans: clonedPlans });
+            }
             this.ensureRequiredFormDefaults();
             this.showLabSection = true;
             this.showExtraAp = true;
             this.tab = 'manual';
             this.showAllSteps = true;
+            if (this.isPediatric) {
+                this.$nextTick(() => this.recalcWhoGrowth());
+            }
             window.showToast?.({
                 type: 'success',
                 title: 'Contoh Input Manual Dimuat',
@@ -1823,14 +2771,52 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                 this.examResult.lab_blood = '';
                 this.examResult.lab_chemistry_summary = '';
                 this.examResult.lab_blood_impression = '';
+                if (this.isPediatric) {
+                    this.ped.lab_blood_impression_numbered = '';
+                }
             } else if (slot === 'lab_urine') {
                 this.examResult.lab_urine = '';
                 this.examResult.lab_urine_impression = '';
+                if (this.isPediatric) {
+                    this.ped.lab_urine_impression_1 = '';
+                    this.ped.lab_urine_impression_2 = '';
+                }
             } else if (slot === 'ekg') {
                 this.examResult.ekg_findings = '';
             } else if (slot === 'cxr') {
                 this.examResult.cxr_findings = '';
             }
+        },
+        handlePhysicalExamImageChange(e) {
+            const file = e.target.files?.[0];
+            if (this.physicalExamObjectUrl) {
+                URL.revokeObjectURL(this.physicalExamObjectUrl);
+                this.physicalExamObjectUrl = null;
+            }
+            if (!file) {
+                this.physicalExamPreview = config.initialPhysicalExamImageUrl || null;
+                return;
+            }
+            if (!['image/jpeg', 'image/png'].includes(file.type) && !/\.(jpg|jpeg|png)$/i.test(file.name)) {
+                this.examExtractError = 'Foto pemeriksaan fisik pasien harus berupa JPG, JPEG, atau PNG.';
+                e.target.value = '';
+                this.physicalExamPreview = config.initialPhysicalExamImageUrl || null;
+                return;
+            }
+            this.removePhysicalExamImage = false;
+            this.physicalExamObjectUrl = URL.createObjectURL(file);
+            this.physicalExamPreview = this.physicalExamObjectUrl;
+        },
+        clearPhysicalExamImage() {
+            if (this.physicalExamObjectUrl) {
+                URL.revokeObjectURL(this.physicalExamObjectUrl);
+                this.physicalExamObjectUrl = null;
+            }
+            if (this.$refs.manualPhysicalExamImage) {
+                this.$refs.manualPhysicalExamImage.value = '';
+            }
+            this.physicalExamPreview = null;
+            this.removePhysicalExamImage = true;
         },
         handleExamImageChange(slot, sourceRef, e) {
             const file = e.target.files?.[0];
@@ -1941,6 +2927,12 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                     changed = true;
                 }
             });
+            ['lab_blood_impression_numbered', 'lab_urine_impression_1', 'lab_urine_impression_2'].forEach((pedKey) => {
+                if (fields[pedKey] !== undefined && fields[pedKey] !== null && String(fields[pedKey]).trim() !== '') {
+                    this.ped[pedKey] = String(fields[pedKey]);
+                    changed = true;
+                }
+            });
             if (changed) {
                 this.showLabSection = true;
             }
@@ -2029,6 +3021,11 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                 pmx: ap.monitoring_plan || '',
                 education: ap.education || '',
             });
+            const dxSec1 = normDx(ap.dx_secondary_1);
+            const dxSec2 = normDx(ap.dx_secondary_2);
+            const dxSec3 = normDx(ap.dx_secondary_3);
+            const dxComp = normDx(ap.dx_complication);
+            const inferredSec = [dxSec1.name, dxSec2.name, dxSec3.name].filter(Boolean).join('; ');
             this.apResult = {
                 temporary_problem_list: ap.temporary_problem_list || '',
                 permanent_problem_list: ap.permanent_problem_list || '',
@@ -2038,16 +3035,33 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                 monitoring_plan: ap.monitoring_plan || dxPrimary.pmx || '',
                 education: ap.education || dxPrimary.education || '',
                 medication_plan: ap.medication_plan || '',
-                secondary_diagnoses: ap.secondary_diagnoses || '',
-                complication_diagnoses: ap.complication_diagnoses || '',
+                secondary_diagnoses: ap.secondary_diagnoses || inferredSec || '',
+                complication_diagnoses: ap.complication_diagnoses || dxComp.name || '',
                 differential_diagnosis: ap.differential_diagnosis || '',
                 follow_up_plan: ap.follow_up_plan || '',
                 dx_primary: dxPrimary,
-                dx_secondary_1: normDx(ap.dx_secondary_1),
-                dx_secondary_2: normDx(ap.dx_secondary_2),
-                dx_secondary_3: normDx(ap.dx_secondary_3),
-                dx_complication: normDx(ap.dx_complication),
+                dx_secondary_1: dxSec1,
+                dx_secondary_2: dxSec2,
+                dx_secondary_3: dxSec3,
+                dx_complication: dxComp,
             };
+            if (this.isPediatric) {
+                if (!this.ped.problem_list?.trim() && this.apResult.temporary_problem_list) {
+                    this.ped.problem_list = this.apResult.temporary_problem_list;
+                }
+                const hasAnyPlan = Array.isArray(this.ped.plans) && this.ped.plans.some((p) => (p.problem || '').trim() !== '');
+                if (!hasAnyPlan) {
+                    const cards = [dxPrimary, normDx(ap.dx_secondary_1), normDx(ap.dx_secondary_2), normDx(ap.dx_complication)];
+                    this.ped.plans = cards.map((c, i) => ({
+                        no: String(i + 1),
+                        problem: c.name || '',
+                        diagnostic: c.pdx || '',
+                        therapy: c.ptx || '',
+                        monitoring: c.pmx || '',
+                        education: c.education || '',
+                    }));
+                }
+            }
         },
         generateAssessmentWithAi() {
             if (!this.$refs.manualSoapForm || !config.generateAssessmentUrl) return;
@@ -2126,6 +3140,20 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                 }
             });
 
+            const pedHpiEl = document.getElementById('field_ped_hpi');
+            if (pedHpiEl && fields.history_of_present_illness !== undefined && fields.history_of_present_illness !== null && fields.history_of_present_illness !== '') {
+                pedHpiEl.value = fields.history_of_present_illness;
+            }
+            const pedPmhEl = document.getElementById('field_ped_pmh');
+            if (pedPmhEl) {
+                const pmhPart = (fields.past_medical_history ?? '').toString().trim();
+                const allergyPart = (fields.allergy_history ?? '').toString().trim();
+                const merged = [pmhPart, (allergyPart && (!pmhPart || !pmhPart.toLowerCase().includes(allergyPart.toLowerCase()))) ? allergyPart : ''].filter(Boolean).join('\n');
+                if (merged) {
+                    pedPmhEl.value = merged;
+                }
+            }
+
             this.applyExamFields(fields);
             if (this.hasExamResult && !this.examStatusLabel) {
                 this.examStatusLabel = 'Data Terisi (AI)';
@@ -2191,18 +3219,44 @@ Terapi (Ptx): Asam traneksamat IV 3x500 mg, Omeprazole IV 2x40 mg, Amlodipin 1x5
                 }
             });
 
-            if (fields.patient_name || fields.medical_record_number || fields.occupation || fields.age || fields.religion || fields.education_level) {
+            if (fields.pediatric && typeof fields.pediatric === 'object') {
+                const incomingPed = { ...fields.pediatric };
+                if (Array.isArray(incomingPed.plans)) {
+                    incomingPed.plans = [0, 1, 2, 3].map((i) => ({
+                        no: String(incomingPed.plans[i]?.no ?? (i + 1)),
+                        problem: incomingPed.plans[i]?.problem || '',
+                        diagnostic: incomingPed.plans[i]?.diagnostic || '',
+                        therapy: incomingPed.plans[i]?.therapy || '',
+                        monitoring: incomingPed.plans[i]?.monitoring || '',
+                        education: incomingPed.plans[i]?.education || '',
+                    }));
+                } else {
+                    delete incomingPed.plans;
+                }
+                Object.assign(this.ped, incomingPed);
+            }
+            const resolvedDob = fields.dob || fields.pediatric?.dob || '';
+            if (resolvedDob) {
+                this.ped.dob = resolvedDob;
+                this.syncPediatricAgeFromDob();
+            }
+
+            if (fields.patient_name || fields.medical_record_number || fields.occupation || fields.age || fields.religion || fields.education_level || fields.dob) {
                 this.patientMode = 'new';
                 if (fields.patient_name) document.getElementById('field_new_patient_name').value = fields.patient_name;
                 if (fields.medical_record_number) document.getElementById('field_new_patient_mrn').value = fields.medical_record_number;
                 if (fields.gender) document.getElementById('field_new_patient_gender').value = fields.gender;
-                if (fields.age) document.getElementById('field_new_patient_age').value = fields.age;
+                if (fields.age && document.getElementById('field_new_patient_age')) document.getElementById('field_new_patient_age').value = fields.age;
                 if (fields.address) document.getElementById('field_new_patient_address').value = fields.address;
-                if (fields.religion) document.getElementById('field_new_patient_religion').value = fields.religion;
-                if (fields.education_level) document.getElementById('field_new_patient_education').value = fields.education_level;
-                if (fields.occupation) document.getElementById('field_new_patient_occupation').value = fields.occupation;
+                if (fields.religion && document.getElementById('field_new_patient_religion')) document.getElementById('field_new_patient_religion').value = fields.religion;
+                if (fields.education_level && document.getElementById('field_new_patient_education')) document.getElementById('field_new_patient_education').value = fields.education_level;
+                if (fields.occupation && document.getElementById('field_new_patient_occupation')) document.getElementById('field_new_patient_occupation').value = fields.occupation;
+            }
+            if (this.isPediatric) {
+                this.$nextTick(() => this.recalcWhoGrowth());
             }
         }
     };
 }
 </script>
+@include('doctor.soap._who_growth_script')

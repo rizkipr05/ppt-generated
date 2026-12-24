@@ -333,10 +333,11 @@ class OcrExtractionService
         ];
 
         $colonLabelMap = [
-            'patient_name' => 'Nama Pasien|Nama|Patient Name',
+            'patient_name' => 'Nama Pasien|Nama Anak|Nama|Patient Name',
             'medical_record_number' => 'No\.?\s*RM|Nomor Rekam Medis|Rekam Medis|RM|MRN',
             'gender_raw' => 'Jenis Kelamin|Gender|Sex|JK',
             'age_raw' => 'Umur|Usia|Age',
+            'dob_raw' => 'Tanggal\s*Lahir|Tgl\.?\s*Lahir|DOB',
             'address' => 'Alamat|Address',
             'religion' => 'Agama|Religion',
             'education_level' => 'Pendidikan(?:\s*Terakhir)?|Education',
@@ -351,20 +352,20 @@ class OcrExtractionService
             'complaint_quantity' => 'Kuantitas',
             'complaint_chronology' => 'Kronologi',
             'history_of_present_illness' => 'Riwayat Penyakit Sekarang|RPS|HPI',
-            'past_medical_history' => 'Riwayat Penyakit Dahulu|Riwayat Peny\.?\s*Dahulu|RPD|PMH',
-            'hospitalization_history' => 'Riwayat\s*(?:RMS|MRS)|Riwayat\s*Opname|Riwayat\s*Rawat\s*Inap',
+            'past_medical_history' => 'RPD\s*\/\s*Alergi|Riwayat Penyakit Dahulu\s*\/\s*Alergi|Riwayat Penyakit Dahulu|Riwayat Peny\.?\s*Dahulu|RPD|PMH',
+            'hospitalization_history' => 'Riwayat\s*(?:RMS|MRS)(?:\s*\/\s*Operasi)?|Riwayat\s*Opname|Riwayat\s*Rawat\s*Inap',
             'family_history' => 'Riwayat\s*Peny(?:akit)?\.?\s*Keluarga|RPK',
             'medication_history' => 'Riwayat Pengobatan|RPO|Riwayat Obat',
             'allergy_history' => 'Riwayat Alergi|R\.?\s*Alergi|Alergi',
-            'social_history' => 'Riwayat Sosial|R\.?\s*Sosial',
+            'social_history' => 'Riwayat\s*(?:Psiko)?sosial|R\.?\s*Sosial',
             'supporting_examination' => 'Pemeriksaan Penunjang|Penunjang|Radiologi',
             'lab_blood' => 'Lab Darah|Darah Lengkap|Kimia Darah',
             'lab_urine' => 'Lab Urine|Urinalisa',
             'ekg_findings' => 'Pemeriksaan EKG|EKG',
             'cxr_findings' => 'Pemeriksaan CXR|CXR|Foto Toraks',
-            'diagnosis' => 'Dx Utama|Diagnosis Kerja|Diagnosis|Diagnosa|Assessment',
-            'secondary_diagnoses' => 'Dx Sekunder|Diagnosis Sekunder',
-            'complication_diagnoses' => 'Dx Komplikasi|Komplikasi',
+            'diagnosis' => 'Dx Utama|Diagnosis Utama|Diagnosis Kerja|Diagnosis|Diagnosa|Assessment',
+            'secondary_diagnoses' => 'Dx Penyerta(?:\s*\/\s*Sekunder)?|Diagnosis Penyerta|Dx Sekunder|Diagnosis Sekunder',
+            'complication_diagnoses' => 'Dx Komplikasi|Diagnosis Komplikasi|Komplikasi',
             'differential_diagnosis' => 'Diagnosis Banding|DD',
             'medical_problems' => 'Masalah Medis|Problem Medis',
             'diagnostic_plan' => 'Rencana Pemeriksaan|Diagnosis \(Pdx\)|Pdx|Diagnostic Plan',
@@ -378,6 +379,9 @@ class OcrExtractionService
         $genderRaw = '';
         $ageRaw = '';
         $examDateRaw = '';
+        $dobRaw = '';
+        $pediatric = [];
+        $currentPedField = null;
 
         foreach ($lines as $rawLine) {
             $trimmed = trim($rawLine);
@@ -388,7 +392,7 @@ class OcrExtractionService
             if (preg_match('/^Anamnesis\s+([A-Za-z\s]+?)(?:\s+(\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?))?$/iu', $trimmed, $hdrMatch)) {
                 $deptHint = strtoupper(trim($hdrMatch[1]));
                 if ($fields['department'] === '') {
-                    $fields['department'] = $deptHint === 'IPD' ? 'Penyakit Dalam' : trim($hdrMatch[1]);
+                    $fields['department'] = $deptHint === 'IPD' ? 'Penyakit Dalam' : ($deptHint === 'PEDIATRI' ? 'IGD dan SERUNI' : trim($hdrMatch[1]));
                 }
                 if ($examDateRaw === '' && ! empty($hdrMatch[2])) {
                     $examDateRaw = $hdrMatch[2];
@@ -456,7 +460,19 @@ class OcrExtractionService
                 continue;
             }
 
-            if (preg_match('/^(?:Pemeriksaan\s*Fisik|PF|Physical\s*Exam|Objective)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+            if (preg_match('/^(?:Pemeriksaan\s*Fisik\s*Ruangan(?:\s*\(([^)]+)\))?(?:\s*&\s*Antropometri)?)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
+                $inPhysicalExam = false;
+                $currentField = null;
+                $currentPedField = null;
+                $currentRegion = null;
+                if (trim((string) ($m[1] ?? '')) !== '') {
+                    $pediatric['ward_name'] = trim($m[1]);
+                }
+
+                continue;
+            }
+
+            if (preg_match('/^(?:Pemeriksaan\s*Fisik(?:\s*IGD)?|PF|Physical\s*Exam|Objective)(?:\s*[:\-]\s*(.*))?$/iu', $cleanLine, $m)) {
                 $inPhysicalExam = true;
                 $currentField = null;
                 $currentRegion = null;
@@ -468,12 +484,17 @@ class OcrExtractionService
                 continue;
             }
 
+            if ($this->parsePediatricChatLine($cleanLine, $pediatric, $currentPedField, $inPhysicalExam, $currentField, $currentRegion)) {
+                continue;
+            }
+
             $matchedTopLabel = false;
             foreach ($colonLabelMap as $targetKey => $labelRegex) {
                 if (preg_match('/^(?:'.$labelRegex.')\s*[:\-]\s*(.*)$/iu', $cleanLine, $m)) {
                     $val = trim($m[1]);
                     $inPhysicalExam = false;
                     $currentRegion = null;
+                    $currentPedField = null;
 
                     if ($targetKey === 'gender_raw') {
                         $genderRaw = $val;
@@ -483,6 +504,9 @@ class OcrExtractionService
                         $currentField = null;
                     } elseif ($targetKey === 'exam_date_raw') {
                         $examDateRaw = $val;
+                        $currentField = null;
+                    } elseif ($targetKey === 'dob_raw') {
+                        $dobRaw = $val;
                         $currentField = null;
                     } else {
                         $fields[$targetKey] = $val;
@@ -617,9 +641,20 @@ class OcrExtractionService
                 continue;
             }
 
+            if ($currentPedField !== null) {
+                $pediatric[$currentPedField] = trim(($pediatric[$currentPedField] ?? '') !== ''
+                    ? $pediatric[$currentPedField]."\n".$cleanLine
+                    : $cleanLine);
+
+                continue;
+            }
+
             if ($currentField !== null && array_key_exists($currentField, $fields)) {
+                $sep = in_array($currentField, ['history_of_present_illness', 'past_medical_history', 'hospitalization_history', 'family_history', 'social_history'], true)
+                    ? "\n"
+                    : ' ';
                 $fields[$currentField] = $fields[$currentField] !== ''
-                    ? $fields[$currentField].' '.$cleanLine
+                    ? $fields[$currentField].$sep.$cleanLine
                     : $cleanLine;
             }
         }
@@ -665,9 +700,14 @@ class OcrExtractionService
             $fields['medical_record_number'] = '';
         }
         $fields['exam_date'] = $this->normalizeDate($examDateRaw);
+        $normalizedDob = $this->normalizeDate($dobRaw);
+        if ($normalizedDob !== '') {
+            $fields['dob'] = $normalizedDob;
+            $pediatric['dob'] = $normalizedDob;
+        }
 
         $matchedSpans = [];
-        $usedFreeformChief = $this->extractInlineFreeformFields($normalized, $fields, $matchedSpans);
+        $usedFreeformChief = $this->extractInlineFreeformFields($normalized, $fields, $matchedSpans, $pediatric);
 
         if ($fields['chief_complaint'] === '' && $fields['history_of_present_illness'] === '') {
             $this->extractUnlabeledFreeformComplaint($normalized, $fields, $colonLabelMap, $matchedSpans);
@@ -695,7 +735,146 @@ class OcrExtractionService
             $fields['physical_examination'] = $this->composeRegionalPhysicalExam($fields);
         }
 
+        if ($pediatric !== []) {
+            $fields['pediatric'] = $pediatric;
+        }
+
         return $fields;
+    }
+
+    protected function parsePediatricChatLine(
+        string $cleanLine,
+        array &$pediatric,
+        ?string &$currentPedField,
+        bool &$inPhysicalExam,
+        ?string &$currentField,
+        ?string &$currentRegion
+    ): bool {
+        if (preg_match('/^(Ibu|Ayah)\s*:\s*(.+)$/iu', $cleanLine, $m)) {
+            $prefix = strtolower($m[1]) === 'ibu' ? 'mother' : 'father';
+            $segments = array_map('trim', explode('|', $m[2]));
+            if (! empty($segments[0]) && ! str_contains($segments[0], ':')) {
+                $pediatric["{$prefix}_name"] = $segments[0];
+            }
+            foreach ($segments as $seg) {
+                if (preg_match('/^(?:Usia|Umur)\s*:\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric["{$prefix}_age"] = trim($sm[1]);
+                } elseif (preg_match('/^Pendidikan\s*:\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric["{$prefix}_education"] = trim($sm[1]);
+                } elseif (preg_match('/^Pekerjaan\s*:\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric["{$prefix}_occupation"] = trim($sm[1]);
+                }
+            }
+            $inPhysicalExam = false;
+            $currentField = null;
+            $currentPedField = null;
+            $currentRegion = null;
+
+            return true;
+        }
+
+        if (preg_match('/^(?:BB|Berat\s*Badan)\s*[:\-]/iu', $cleanLine) && str_contains($cleanLine, '|')) {
+            foreach (array_map('trim', explode('|', $cleanLine)) as $seg) {
+                if (preg_match('/^(?:BB|Berat\s*Badan)\s*[:\-]\s*([\d\.,]+)/iu', $seg, $sm)) {
+                    $pediatric['weight_kg'] = str_replace(',', '.', $sm[1]);
+                } elseif (preg_match('/^(?:PB|TB|Panjang\s*Badan|Tinggi\s*Badan)\s*[:\-]\s*([\d\.,]+)/iu', $seg, $sm)) {
+                    $pediatric['height_cm'] = str_replace(',', '.', $sm[1]);
+                } elseif (preg_match('/^(?:LK|Lingkar\s*Kepala)\s*[:\-]\s*([\d\.,]+)/iu', $seg, $sm)) {
+                    $pediatric['head_circumference_cm'] = str_replace(',', '.', $sm[1]);
+                } elseif (preg_match('/^LILA\s*[:\-]\s*([\d\.,]+)/iu', $seg, $sm)) {
+                    $pediatric['muac_cm'] = str_replace(',', '.', $sm[1]);
+                }
+            }
+            $inPhysicalExam = false;
+            $currentField = null;
+            $currentPedField = null;
+            $currentRegion = null;
+
+            return true;
+        }
+
+        if (str_contains($cleanLine, '|') && preg_match('/(?:TD|Suhu|HR|RR|SpO2)\s+Ruangan\s*:/iu', $cleanLine)) {
+            foreach (array_map('trim', explode('|', $cleanLine)) as $seg) {
+                if (preg_match('/^TD\s+Ruangan\s*[:\-]\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric['ward_bp'] = trim($sm[1]);
+                } elseif (preg_match('/^Suhu\s+Ruangan\s*[:\-]\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric['ward_temp'] = trim($sm[1]);
+                } elseif (preg_match('/^(?:HR|Nadi)\s+Ruangan\s*[:\-]\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric['ward_hr'] = trim($sm[1]);
+                } elseif (preg_match('/^RR\s+Ruangan\s*[:\-]\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric['ward_rr'] = trim($sm[1]);
+                } elseif (preg_match('/^SpO2\s+Ruangan\s*[:\-]\s*(.+)$/iu', $seg, $sm)) {
+                    $pediatric['ward_spo2'] = trim($sm[1]);
+                }
+            }
+            $inPhysicalExam = false;
+            $currentField = null;
+            $currentPedField = null;
+
+            return true;
+        }
+
+        if (preg_match('/^(?:Riwayat\s*Pemberian\s*Makan|Riwayat\s*Tumbuh\s*Kembang|Assessment)\s*[:\-]?\s*$/iu', $cleanLine)) {
+            $inPhysicalExam = false;
+            $currentField = null;
+            $currentPedField = null;
+            $currentRegion = null;
+
+            return true;
+        }
+
+        $pedMap = [
+            'immunization_history' => 'Riwayat\s*Imunisasi',
+            'prenatal_history' => 'Riwayat\s*Prenatal',
+            'natal_history' => 'Riwayat\s*Natal',
+            'neonatal_history' => 'Riwayat\s*Neonatal',
+            'feeding_asi' => 'ASI',
+            'feeding_sufor' => 'Susu\s*Formula(?:\s*\(SUFOR\))?|SUFOR',
+            'feeding_mpasi' => 'MPASI',
+            'feeding_family' => 'Makanan\s*Keluarga',
+            'dev_gross_motor' => 'Motorik\s*Kasar',
+            'dev_fine_motor' => 'Motorik\s*Halus',
+            'dev_speech' => 'Kemampuan\s*Berbicara|Bicara',
+            'dev_social' => 'Kemampuan\s*Sosial|Sosial',
+            'ward_name' => 'Ruangan\s*Bangsal',
+            'ward_general_condition' => 'KU\s*Ruangan|Keadaan\s*Umum\s*Ruangan',
+            'ward_gcs' => 'GCS\s*Ruangan|pGCS',
+            'ward_illness_severity' => 'Keadaan\s*Sakit',
+            'ward_bp' => 'TD\s*Ruangan',
+            'ward_temp' => 'Suhu\s*Ruangan',
+            'ward_hr' => '(?:HR|Nadi)\s*Ruangan',
+            'ward_rr' => 'RR\s*Ruangan',
+            'ward_spo2' => 'SpO2\s*Ruangan',
+            'weight_kg' => 'BB(?:\s*\(kg\))?',
+            'height_cm' => 'PB|TB',
+            'head_circumference_cm' => 'LK',
+            'muac_cm' => 'LILA',
+            'ward_exam_head_neck' => 'Kepala\s*\/\s*Leher\s*Ruangan',
+            'ward_exam_thorax' => 'Thorax\s*Ruangan',
+            'ward_exam_abdomen' => 'Abdomen\s*Ruangan',
+            'ward_exam_extremities' => 'Ekstremitas\s*Ruangan',
+            'ward_exam_genitalia' => 'Genitalia(?:\s*Ringkas)?',
+            'patient_physical_exam_note' => 'Pemeriksaan\s*Fisik\s*Pasien',
+            'problem_list' => 'Problem\s*List|Daftar\s*Masalah',
+        ];
+
+        foreach ($pedMap as $pedKey => $regex) {
+            if (preg_match('/^(?:'.$regex.')\s*[:\-]\s*(.*)$/iu', $cleanLine, $m)) {
+                $val = trim($m[1]);
+                if (in_array($pedKey, ['weight_kg', 'height_cm', 'head_circumference_cm', 'muac_cm'], true)) {
+                    $val = str_replace(',', '.', preg_replace('/[^\d\.,]/', '', $val) ?? '');
+                }
+                $pediatric[$pedKey] = $val;
+                $inPhysicalExam = false;
+                $currentField = null;
+                $currentRegion = null;
+                $currentPedField = $pedKey;
+
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -705,9 +884,26 @@ class OcrExtractionService
      * @param  array<string, string>  $fields
      * @param  array<int, string>  $matchedSpans
      */
-    protected function extractInlineFreeformFields(string $text, array &$fields, array &$matchedSpans = []): bool
+    protected function extractInlineFreeformFields(string $text, array &$fields, array &$matchedSpans = [], array &$pediatric = []): bool
     {
         $flat = trim((string) (preg_replace('/\s+/u', ' ', $text) ?? $text));
+
+        if (empty($fields['dob']) && preg_match('/\b(?:tgl\.?\s*lahir|tanggal\s*lahir|lahir|dob)\s*[:\-]?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4})\b/iu', $flat, $m)) {
+            $normDob = $this->normalizeDate($m[1]);
+            if ($normDob !== '') {
+                $fields['dob'] = $normDob;
+                $pediatric['dob'] = $normDob;
+                $matchedSpans[] = $m[0];
+            }
+        }
+        if (empty($pediatric['weight_kg']) && preg_match('/\bbb\s*[:\-]?\s*(\d+(?:[\.,]\d+)?)\s*kg\b/iu', $flat, $m)) {
+            $pediatric['weight_kg'] = str_replace(',', '.', $m[1]);
+            $matchedSpans[] = $m[0];
+        }
+        if (empty($pediatric['height_cm']) && preg_match('/\b(?:pb|tb)\s*[:\-]?\s*(\d+(?:[\.,]\d+)?)\s*cm\b/iu', $flat, $m)) {
+            $pediatric['height_cm'] = str_replace(',', '.', $m[1]);
+            $matchedSpans[] = $m[0];
+        }
         if ($flat === '') {
             return false;
         }
@@ -971,8 +1167,9 @@ class OcrExtractionService
                 }
 
                 $res = $this->extractViaAntigravity($model, $absolutePath, false, '', $instruction);
+                $fields = is_array($res['fields'] ?? null) ? $res['fields'] : [];
 
-                return is_array($res['fields'] ?? null) ? $res['fields'] : [];
+                return $this->enrichNumberedLabExplanations($examType, $fields);
             }
 
             if ($apiKey === '') {
@@ -980,8 +1177,9 @@ class OcrExtractionService
             }
 
             $res = $this->extractViaProvider($provider, $model, $endpoint, $apiKey, $absolutePath, $mimeType, false, '', $instruction);
+            $fields = is_array($res['fields'] ?? null) ? $res['fields'] : [];
 
-            return is_array($res['fields'] ?? null) ? $res['fields'] : [];
+            return $this->enrichNumberedLabExplanations($examType, $fields);
         } catch (Throwable $e) {
             Log::warning('Examination image OCR extraction skipped', [
                 'exam_type' => $examType,
@@ -1069,6 +1267,21 @@ class OcrExtractionService
                     $structuredChanged = true;
                 }
             }
+
+            foreach (['lab_blood_impression_numbered', 'lab_urine_impression_1', 'lab_urine_impression_2'] as $pedLabKey) {
+                $rawVal = $extracted[$pedLabKey] ?? '';
+                if (is_array($rawVal)) {
+                    $rawVal = implode("\n", array_filter(array_map('strval', $rawVal)));
+                }
+                $val = trim((string) $rawVal);
+                $pedArr = is_array($structured['pediatric'] ?? null) ? $structured['pediatric'] : [];
+                $existingPedVal = trim((string) ($pedArr[$pedLabKey] ?? ''));
+                if ($val !== '' && ($existingPedVal === '' || $existingPedVal === '-')) {
+                    $pedArr[$pedLabKey] = $val;
+                    $structured['pediatric'] = $pedArr;
+                    $structuredChanged = true;
+                }
+            }
         }
 
         if ($structuredChanged) {
@@ -1125,18 +1338,32 @@ Pisahkan ke dalam:
 - "lab_blood": daftar parameter abnormal bagian [HEMATOLOGI] / Darah Lengkap (satu parameter per baris, tanpa bullet berlebih)
 - "lab_chemistry_summary": daftar parameter abnormal bagian [KIMIA DARAH] termasuk BGA/GDA/Elektrolit (satu parameter per baris, misalnya: Glukosa Darah Acak 435 (H))
 - "lab_blood_impression": kesan klinis singkat tanpa mengarang angka; jika terdapat temuan [HEMATOLOGI] sekaligus [KIMIA DARAH] (misalnya BGA/elektrolit/GDA), pisahkan menjadi 2 kalimat jelas (kalimat 1 untuk kesan Hematologi, kalimat 2 untuk kesan Kimia Darah).
+- "lab_blood_impression_numbered": daftar bernomor penjelasan klinis dari MASING-MASING parameter abnormal (hematologi dan kimia darah) sesuai format template:
+1. [Nama Parameter] [Nilai + Satuan] — [tinggi/rendah]: [penjelasan klinis singkat].
+Contoh:
+1. Eosinofil 0,2% — rendah: Eosinopenia relatif yang dapat terjadi pada respons stres akut atau infeksi bakteri.
+2. Glukosa darah 151 mg/dL — tinggi: Hiperglikemia.
 Kembalikan HANYA JSON valid:
 {
   "lab_blood": "...",
   "lab_chemistry_summary": "...",
-  "lab_blood_impression": "..."
+  "lab_blood_impression": "...",
+  "lab_blood_impression_numbered": "..."
 }
 PROMPT,
             'lab_urine' => <<<'PROMPT'
-Baca gambar hasil pemeriksaan Laboratorium Urinalisa berikut. Ekstrak parameter abnormal/penting beserta nilai dan flag (L/H/*) serta susun kesan klinis singkat dengan bahasa medis Indonesia yang profesional tanpa mengarang angka. Kembalikan HANYA JSON valid:
+Baca gambar hasil pemeriksaan Laboratorium Urinalisa berikut. Ekstrak parameter abnormal/penting beserta nilai dan flag (L/H/*) serta susun penjelasan klinis dari MASING-MASING parameter abnormal dengan bahasa medis Indonesia yang profesional tanpa mengarang angka.
+- "lab_urine": daftar poin Urinalisa penting/abnormal
+- "lab_urine_impression": kesan klinis singkat hasil urinalisa
+- "lab_urine_impression_1": daftar bernomor penjelasan masing-masing temuan makroskopik & kimia urine (misal Warna, Berat jenis, pH, Protein, Glukosa, Keton, Nitrit, Leukosit esterase, Eritrosit/Darah, Kreatinin urine) dengan format:
+1. [Nama Parameter] [Nilai] — [tinggi/rendah/positif/abnormal]: [penjelasan klinis singkat].
+- "lab_urine_impression_2": daftar bernomor penjelasan masing-masing temuan mikroskopik / sedimen urine (misal Leukosit sedimen, Eritrosit sedimen, Epitel, Silinder, Kristal, Bakteri, Jamur, Lendir) dengan format bernomor mulai dari 1. (kosongkan "" jika tidak ada bagian sedimen/mikroskopik terpisah).
+Kembalikan HANYA JSON valid:
 {
   "lab_urine": "Daftar poin Urinalisa penting/abnormal (contoh: - Leukosit 3+ / 8576.2 (H)\\n- Glukosa 4+\\n- Bakteri 51674.6 (H))",
-  "lab_urine_impression": "Kesan klinis singkat hasil urinalisa"
+  "lab_urine_impression": "Kesan klinis singkat hasil urinalisa",
+  "lab_urine_impression_1": "...",
+  "lab_urine_impression_2": "..."
 }
 PROMPT,
             'ekg' => <<<'PROMPT'
@@ -1446,6 +1673,171 @@ PROMPT,
         } catch (Throwable) {
             return '';
         }
+    }
+
+    /**
+     * Ensure per-parameter numbered explanations exist for lab_blood and lab_urine extractions.
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array<string, mixed>
+     */
+    public function enrichNumberedLabExplanations(string $examType, array $fields): array
+    {
+        if ($examType === 'lab_blood') {
+            if (trim((string) ($fields['lab_blood_impression_numbered'] ?? '')) === '') {
+                $combined = trim(implode("\n", array_filter([
+                    trim((string) ($fields['lab_blood'] ?? '')),
+                    trim((string) ($fields['lab_chemistry_summary'] ?? '')),
+                ])));
+                if ($combined !== '') {
+                    $fields['lab_blood_impression_numbered'] = $this->formatNumberedLabLines($combined);
+                }
+            }
+        } elseif ($examType === 'lab_urine') {
+            $u1 = trim((string) ($fields['lab_urine_impression_1'] ?? ''));
+            $u2 = trim((string) ($fields['lab_urine_impression_2'] ?? ''));
+            if ($u1 === '' && $u2 === '') {
+                $rawUrine = trim((string) ($fields['lab_urine'] ?? ''));
+                if ($rawUrine !== '') {
+                    $parts = $this->splitUrineParametersIntoParts($rawUrine);
+                    if ($parts['part1'] !== '') {
+                        $fields['lab_urine_impression_1'] = $this->formatNumberedLabLines($parts['part1']);
+                    }
+                    if ($parts['part2'] !== '') {
+                        $fields['lab_urine_impression_2'] = $this->formatNumberedLabLines($parts['part2']);
+                    }
+                }
+            }
+        }
+
+        return $fields;
+    }
+
+    public function formatNumberedLabLines(string $rawLines): string
+    {
+        $lines = array_values(array_filter(array_map(
+            static fn (string $line): string => ltrim(trim($line), "-•●* \t"),
+            preg_split('/\r\n|\r|\n/', $rawLines) ?: []
+        )));
+
+        $formatted = [];
+        foreach ($lines as $idx => $line) {
+            $clean = preg_replace('/^\d+\.\s*/', '', $line) ?? $line;
+            if ($clean === '') {
+                continue;
+            }
+            $formatted[] = ($idx + 1).'. '.$this->describeLabLineClinically($clean);
+        }
+
+        return implode("\n", $formatted);
+    }
+
+    /**
+     * @return array{part1: string, part2: string}
+     */
+    protected function splitUrineParametersIntoParts(string $rawUrine): array
+    {
+        $lines = array_values(array_filter(array_map(
+            static fn (string $line): string => ltrim(trim($line), "-•●* \t"),
+            preg_split('/\r\n|\r|\n/', $rawUrine) ?: []
+        )));
+
+        $sedimentRegex = '/(?:sedimen|silinder|cast|hialin|patologis|bakteri|jamur|yeast|kristal|epitel|lendir|mucus)/i';
+        $part1 = [];
+        $part2 = [];
+        foreach ($lines as $line) {
+            if (preg_match($sedimentRegex, $line)) {
+                $part2[] = $line;
+            } else {
+                $part1[] = $line;
+            }
+        }
+
+        if ($part1 !== [] && $part2 !== []) {
+            return [
+                'part1' => implode("\n", $part1),
+                'part2' => implode("\n", $part2),
+            ];
+        }
+
+        if (count($lines) <= 4) {
+            return ['part1' => implode("\n", $lines), 'part2' => ''];
+        }
+
+        if ($part2 === [] && count($lines) > 5) {
+            $half = (int) ceil(count($lines) / 2);
+            $part1 = array_slice($lines, 0, $half);
+            $part2 = array_slice($lines, $half);
+        } elseif ($part1 === [] && $part2 !== []) {
+            $half = (int) ceil(count($part2) / 2);
+            $part1 = array_slice($part2, 0, $half);
+            $part2 = array_slice($part2, $half);
+        }
+
+        return [
+            'part1' => implode("\n", $part1),
+            'part2' => implode("\n", $part2),
+        ];
+    }
+
+    protected function describeLabLineClinically(string $line): string
+    {
+        if (str_contains($line, '—')) {
+            return $line;
+        }
+
+        $lower = mb_strtolower($line);
+        $isHigh = (bool) preg_match('/\((?:h|hh)\)|\btinggi\b|\bmeningkat\b/i', $lower);
+        $isLow = (bool) preg_match('/\((?:l|ll)\)|\brendah\b|\bmenurun\b/i', $lower);
+        $isPos = (bool) preg_match('/\(\+\)|\+[1-4]|[1-4]\+|\bpositif\b/i', $lower);
+
+        $cleanLabel = trim((string) preg_replace('/\s*\((?:h|hh|l|ll)\)\s*/i', ' ', $line));
+        $status = $isHigh ? 'tinggi' : ($isLow ? 'rendah' : ($isPos ? 'positif' : 'abnormal'));
+
+        $meaningMap = [
+            'hemoglobin' => [$isLow ? 'Penurunan kadar hemoglobin (anemia).' : 'Peningkatan hemoglobin (hemokonsentrasi/polisitemia).'],
+            'hematokrit' => [$isLow ? 'Penurunan hematokrit.' : 'Peningkatan hematokrit (hemokonsentrasi/dehidrasi).'],
+            'leukosit sedimen' => ['Leukosituria (indikasi infeksi/inflamasi saluran kemih).'],
+            'leukosit esterase' => ['Positif leukosit esterase (dugaan infeksi saluran kemih).'],
+            'leukosit' => [$isLow ? 'Leukopenia.' : 'Leukositosis (respons infeksi atau inflamasi).'],
+            'trombosit' => [$isLow ? 'Trombositopenia.' : 'Trombositosis.'],
+            'eosinofil' => [$isLow ? 'Eosinopenia relatif.' : 'Eosinofilia.'],
+            'neutrofil' => [$isLow ? 'Neutropenia relatif.' : 'Neutrofilia relatif.'],
+            'limfosit' => [$isLow ? 'Limfopenia relatif.' : 'Limfositosis relatif.'],
+            'monosit' => [$isLow ? 'Monositopenia.' : 'Monositosis.'],
+            'mcv' => [$isLow ? 'Mikrositik.' : 'Makrositik.'],
+            'mch' => [$isLow ? 'Hipokromik.' : 'Hiperkromik.'],
+            'rdw' => ['Anisositosis (variasi ukuran eritrosit meningkat).'],
+            'glukosa' => [$isHigh ? 'Hiperglikemia.' : ($isPos ? 'Glukosuria.' : 'Hipoglikemia.')],
+            'gda' => [$isHigh ? 'Hiperglikemia.' : 'Hipoglikemia.'],
+            'gds' => [$isHigh ? 'Hiperglikemia.' : 'Hipoglikemia.'],
+            'natrium' => [$isHigh ? 'Hipernatremia.' : 'Hiponatremia.'],
+            'kalium' => [$isHigh ? 'Hiperkalemia.' : 'Hipokalemia.'],
+            'albumin' => [$isLow ? 'Hipoalbuminemia.' : 'Peningkatan albumin.'],
+            'kreatinin' => [$isHigh ? 'Peningkatan kreatinin.' : 'Penurunan kreatinin.'],
+            'ureum' => ['Peningkatan ureum (azotemia/dehidrasi).'],
+            'berat jenis' => [$isHigh ? 'Urine pekat (dapat menunjukkan dehidrasi).' : 'Urine encer.'],
+            'protein' => ['Proteinuria.'],
+            'keton' => ['Ketonuria (defisiensi asupan/katabolisme atau ketoasidosis).'],
+            'nitrit' => ['Bakteriuria bermakna (dugaan infeksi saluran kemih).'],
+            'eritrosit' => ['Hematuria.'],
+            'silinder' => ['Silindruria.'],
+            'bakteri' => ['Bakteriuria (dugaan infeksi saluran kemih).'],
+            'jamur' => ['Kandiduria / temuan jamur dalam urine.'],
+            'warna' => ['Perubahan warna/kejernihan urine (dugaan urine pekat atau infeksi).'],
+        ];
+
+        $meaning = '';
+        foreach ($meaningMap as $keyword => [$desc]) {
+            if (str_contains($lower, $keyword)) {
+                $meaning = $desc;
+                break;
+            }
+        }
+
+        return $meaning !== ''
+            ? "{$cleanLabel} — {$status}: {$meaning}"
+            : "{$cleanLabel} — {$status}.";
     }
 
     protected function recordLog(array $data): void

@@ -2,11 +2,14 @@
 
 namespace Tests\Unit;
 
+use App\Models\PptTemplate;
 use App\Models\SoapDetail;
 use App\Models\SoapRecord;
 use App\Services\DefaultPptTemplateBuilder;
 use App\Services\PptGeneratorService;
+use App\Services\WhoGrowthChartService;
 use DOMDocument;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 use ZipArchive;
 
@@ -633,5 +636,56 @@ class PptGeneratorServiceTest extends TestCase
         $permLines = array_map(fn ($l) => $l['text'], $slide10Tbl['rows'][2][3]['lines']);
         $this->assertStringContainsString('Sesak napas berat', implode("\n", $tempLines));
         $this->assertStringContainsString('Observasi Dyspnea', implode("\n", $permLines));
+    }
+
+    public function test_builds_and_renders_24_slide_pediatric_template_with_who_charts(): void
+    {
+        /** @var DefaultPptTemplateBuilder $builder */
+        $builder = app(DefaultPptTemplateBuilder::class);
+        /** @var PptGeneratorService $svc */
+        $svc = app(PptGeneratorService::class);
+        /** @var WhoGrowthChartService $who */
+        $who = app(WhoGrowthChartService::class);
+
+        $tpl = $this->tempDir.'/pediatric24.pptx';
+        $builder->buildTemplatePediatric24($tpl, 'RSUD Dr. Soetomo');
+
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($tpl) === true);
+        for ($i = 1; $i <= 24; $i++) {
+            $this->assertNotFalse($zip->getFromName("ppt/slides/slide{$i}.xml"), "Slide {$i} missing in pediatric24 template");
+        }
+        $this->assertFalse($zip->getFromName('ppt/slides/slide25.xml'));
+        $zip->close();
+
+        // Verifikasi perhitungan WHO sesuai kasus screenshot (An. A.J.K, 7 bln 14 hr, L, BB 8.5, PB 70)
+        $calc = $who->calculate('L', 0, 7, 14, 8.5, 70.0);
+        $this->assertEqualsWithDelta(0.06, $calc['bb_u']['z'], 0.02);
+        $this->assertSame('Normal', $calc['bb_u']['status']);
+        $this->assertSame('PB/U', $calc['pb_u']['indicator']);
+        $this->assertSame('Normal', $calc['pb_u']['status']);
+        $this->assertSame('BB/PB', $calc['bb_pb']['indicator']);
+        $this->assertSame('Gizi Baik', $calc['bb_pb']['status']);
+
+        $charts = $who->renderChartImages($this->tempDir.'/who_charts', 'L', 0, 7, 14, 8.5, 70.0);
+        foreach ($charts as $chartPath) {
+            $this->assertFileExists($chartPath);
+            $this->assertGreaterThan(1000, filesize($chartPath));
+        }
+
+        $relPath = 'test_ppt_samples/pediatric24_'.uniqid().'.pptx';
+        Storage::disk('local')->put($relPath, (string) file_get_contents($tpl));
+        try {
+            $sample = $svc->previewTemplateWithSampleData(new PptTemplate([
+                'file_path' => $relPath,
+                'slide_count' => 24,
+            ]));
+            $this->assertCount(24, $sample['slides']);
+            $this->assertStringContainsString('An. A.J.K', (string) json_encode($sample['slides'][0], JSON_UNESCAPED_SLASHES));
+            $this->assertStringContainsString('BB 8,5 kg / PB 70 cm', (string) json_encode($sample['slides'][12], JSON_UNESCAPED_SLASHES));
+            $this->assertStringContainsString('Gastroenteritis Akut', (string) json_encode($sample['slides'][20], JSON_UNESCAPED_SLASHES));
+        } finally {
+            Storage::disk('local')->delete($relPath);
+        }
     }
 }

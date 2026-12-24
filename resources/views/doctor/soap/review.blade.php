@@ -286,20 +286,38 @@
                                 <p class="whitespace-pre-line"><strong>RPS:</strong> {{ $d->history_of_present_illness }}</p>
                             @endif
                             <hr class="border-slate-200 my-1.5">
-                            <p><strong>RPD:</strong> {{ $d?->past_medical_history ?: '-' }}</p>
+                            @php
+                                $isPediatricReview = is_array($d?->morning_report_structured_json['pediatric'] ?? null)
+                                    || ($soapRecord->preferredTemplate?->slide_count === 24);
+                            @endphp
+                            @if($isPediatricReview)
+                                <p class="whitespace-pre-line"><strong>RPD / Alergi:</strong> {{ trim(implode("\n", array_filter([$d?->past_medical_history, $d?->allergy_history]))) ?: '-' }}</p>
+                            @else
+                                <p><strong>RPD:</strong> {{ $d?->past_medical_history ?: '-' }}</p>
+                            @endif
                             @if($d?->hospitalization_history)
                                 <p><strong>Riwayat RMS/MRS:</strong> {{ $d->hospitalization_history }}</p>
                             @endif
                             @if($d?->family_history)<p><strong>RPK:</strong> {{ $d->family_history }}</p>@endif
                             <p><strong>Obat:</strong> {{ $d?->medication_history ?: '-' }}</p>
-                            <p><strong>Alergi:</strong> {{ $d?->allergy_history ?: '-' }}</p>
+                            @if(! $isPediatricReview)
+                                <p><strong>Alergi:</strong> {{ $d?->allergy_history ?: '-' }}</p>
+                            @endif
                             @if($d?->social_history)<p><strong>Sosial:</strong> {{ $d->social_history }}</p>@endif
                         </div>
 
                         {{-- Tab O --}}
                         <div x-show="origTab === 'o'" x-cloak class="space-y-1.5">
+                            @php
+                                $pedReview = is_array($d?->morning_report_structured_json['pediatric'] ?? null)
+                                    ? $d->morning_report_structured_json['pediatric']
+                                    : null;
+                            @endphp
                             <p><strong>KU / GCS:</strong> {{ $d?->general_condition ?: '-' }} / {{ $d?->gcs ?: '-' }}</p>
                             <p><strong>TTV:</strong> {{ $d?->vitalSignsSummary() }}</p>
+                            @if($pedReview && (filled($pedReview['weight_kg'] ?? null) || filled($pedReview['height_cm'] ?? null)))
+                                <p><strong>Antropometri:</strong> BB {{ $pedReview['weight_kg'] ?? '-' }} kg, PB {{ $pedReview['height_cm'] ?? '-' }} cm, LK {{ $pedReview['head_circumference_cm'] ?? '-' }} cm, LILA {{ $pedReview['muac_cm'] ?? '-' }} cm</p>
+                            @endif
                             <p class="whitespace-pre-line"><strong>Pemeriksaan Fisik:</strong> {{ $d?->physical_examination ?: '-' }}</p>
                             @if($d?->lab_blood)<p class="whitespace-pre-line"><strong>Lab Darah:</strong> {{ $d->lab_blood }}</p>@endif
                             @if($d?->lab_urine)<p class="whitespace-pre-line"><strong>Urinalisa:</strong> {{ $d->lab_urine }}</p>@endif

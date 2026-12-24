@@ -30,7 +30,13 @@
                                         @endif
                                         <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">{{ $template->slide_count }} slide</span>
                                         <span class="px-2 py-0.5 rounded bg-blue-50 text-[#2563EB] text-[11px] font-semibold">
-                                            {{ ($template->slide_count >= 15 || str_contains((string) $template->file_path, '15')) ? '4 Upload Pemeriksaan' : '2 Upload Pemeriksaan' }}
+                                            @if($template->slide_count === 24 || str_contains((string) $template->file_path, 'pediatri'))
+                                                Pediatri + Kurva WHO
+                                            @elseif($template->slide_count >= 15 || str_contains((string) $template->file_path, '15'))
+                                                4 Upload Pemeriksaan
+                                            @else
+                                                2 Upload Pemeriksaan
+                                            @endif
                                         </span>
                                     </div>
                                 </div>

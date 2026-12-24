@@ -104,6 +104,11 @@ class StoreSoapRequest extends FormRequest
             'morning_report_structured.dx_secondary_3.*' => ['nullable', 'string', 'max:5000'],
             'morning_report_structured.dx_complication' => ['nullable', 'array'],
             'morning_report_structured.dx_complication.*' => ['nullable', 'string', 'max:5000'],
+            'morning_report_structured.pediatric' => ['nullable', 'array'],
+            'morning_report_structured.pediatric.*' => ['nullable'],
+            'morning_report_structured.pediatric.plans' => ['nullable', 'array'],
+            'morning_report_structured.pediatric.plans.*' => ['nullable', 'array'],
+            'morning_report_structured.pediatric.plans.*.*' => ['nullable', 'string', 'max:5000'],
 
             // OCR & Lampiran Gambar Klinis
             'ocr_attachments_json' => ['nullable', 'string'],
@@ -116,6 +121,8 @@ class StoreSoapRequest extends FormRequest
             'lab_urine_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
             'ekg_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
             'cxr_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'physical_exam_image' => ['nullable', 'file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
+            'remove_physical_exam_image' => ['nullable', 'boolean'],
             'clinical_images' => ['nullable', 'array', 'max:10'],
             'clinical_images.*' => ['file', 'mimes:jpg,jpeg,png', "max:{$maxKb}"],
         ];

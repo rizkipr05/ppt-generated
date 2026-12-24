@@ -2,6 +2,8 @@
 
 namespace App\Services;
 
+use App\Models\PptTemplate;
+use Illuminate\Support\Facades\Storage;
 use ZipArchive;
 
 class DefaultPptTemplateBuilder
@@ -9,6 +11,253 @@ class DefaultPptTemplateBuilder
     public const VARIANT_STANDARD_12 = 'standard12';
 
     public const VARIANT_COMPLETE_15 = 'complete15';
+
+    public const VARIANT_PEDIATRIC_24 = 'pediatric24';
+
+    /**
+     * Ensure both official hospital Morning Report templates exist in storage and database.
+     */
+    public function syncOfficialTemplates(?int $uploadedByUserId = null, bool $forceRebuild = false): void
+    {
+        $hospitalName = (string) config('ai_soap.hospital.name', 'RSUD Harapan Medika');
+        $definitions = $this->officialTemplateDefinitions();
+        $paths = array_keys($definitions);
+
+        $existing = PptTemplate::withTrashed()
+            ->whereIn('file_path', $paths)
+            ->get()
+            ->keyBy('file_path');
+
+        if (! $forceRebuild) {
+            $allSynced = true;
+            foreach ($paths as $path) {
+                $row = $existing->get($path);
+                $expectedPlaceholders = $definitions[$path]['variant'] === self::VARIANT_PEDIATRIC_24
+                    ? self::PEDIATRIC_PLACEHOLDERS
+                    : null;
+                $placeholderMismatch = $expectedPlaceholders !== null
+                    && $row !== null
+                    && array_values((array) ($row->detected_placeholders ?? [])) !== $expectedPlaceholders;
+
+                if (! $row || $row->trashed() || ! Storage::disk('local')->exists($path) || $placeholderMismatch) {
+                    $allSynced = false;
+                    break;
+                }
+            }
+
+            if ($allSynced) {
+                return;
+            }
+        }
+
+        $hasActiveTemplate = PptTemplate::query()->where('is_active', true)->exists();
+
+        foreach ($definitions as $filePath => $definition) {
+            $row = $existing->get($filePath);
+            $fileMissing = ! Storage::disk('local')->exists($filePath);
+            $expectedPlaceholders = $definition['variant'] === self::VARIANT_PEDIATRIC_24
+                ? self::PEDIATRIC_PLACEHOLDERS
+                : null;
+            $placeholderMismatch = $expectedPlaceholders !== null
+                && $row !== null
+                && array_values((array) ($row->detected_placeholders ?? [])) !== $expectedPlaceholders;
+
+            if (! $forceRebuild && $row && ! $row->trashed() && ! $fileMissing && ! $placeholderMismatch) {
+                continue;
+            }
+
+            $absolutePath = Storage::disk('local')->path($filePath);
+            $meta = match ($definition['variant']) {
+                self::VARIANT_PEDIATRIC_24 => $this->buildTemplatePediatric24($absolutePath, $hospitalName),
+                default => $this->buildTemplateComplete15($absolutePath, $hospitalName),
+            };
+
+            if ($row) {
+                if ($row->trashed()) {
+                    $row->restore();
+                }
+
+                if ($forceRebuild) {
+                    $row->update([
+                        'name' => $definition['name'],
+                        'description' => $definition['description'],
+                        'hospital_name' => $hospitalName,
+                        'file_name' => $definition['file_name'],
+                        'file_size' => $meta['file_size'],
+                        'slide_count' => $meta['slide_count'],
+                        'detected_placeholders' => $meta['detected_placeholders'],
+                        'is_active' => $definition['is_default'],
+                        'is_default' => $definition['is_default'],
+                        'uploaded_by' => $uploadedByUserId ?? $row->uploaded_by,
+                    ]);
+                } else {
+                    $row->update([
+                        'file_size' => $meta['file_size'],
+                        'slide_count' => $meta['slide_count'],
+                        'detected_placeholders' => $meta['detected_placeholders'],
+                    ]);
+                }
+
+                continue;
+            }
+
+            $activateRow = $forceRebuild
+                ? $definition['is_default']
+                : ($definition['is_default'] && ! $hasActiveTemplate);
+
+            if ($activateRow) {
+                $hasActiveTemplate = true;
+            }
+
+            PptTemplate::query()->create([
+                'name' => $definition['name'],
+                'description' => $definition['description'],
+                'hospital_name' => $hospitalName,
+                'file_name' => $definition['file_name'],
+                'file_path' => $filePath,
+                'file_size' => $meta['file_size'],
+                'slide_count' => $meta['slide_count'],
+                'detected_placeholders' => $meta['detected_placeholders'],
+                'is_active' => $activateRow,
+                'is_default' => $definition['is_default'],
+                'uploaded_by' => $uploadedByUserId,
+            ]);
+        }
+    }
+
+    /**
+     * @return array<string, array{
+     *     variant: string,
+     *     name: string,
+     *     description: string,
+     *     file_name: string,
+     *     is_default: bool
+     * }>
+     */
+    protected function officialTemplateDefinitions(): array
+    {
+        return [
+            'ppt_templates/contoh-lengkap-morning-report-15.pptx' => [
+                'variant' => self::VARIANT_COMPLETE_15,
+                'name' => 'Template 1 — Contoh Lengkap Morning Report (15 Slide)',
+                'description' => 'Template 15 slide lengkap: Identitas, Subjektif, Objektif TTV & 4 Regio, Lab Darah, Urinalisa, EKG IGD, CXR IGD, Tabel Masalah, Tabel Assessment & Planning (Dx Utama, Sekunder, Komplikasi), dan Penutup.',
+                'file_name' => 'contoh-lengkap-morning-report-15.pptx',
+                'is_default' => true,
+            ],
+            'ppt_templates/morning-report-pediatri-24.pptx' => [
+                'variant' => self::VARIANT_PEDIATRIC_24,
+                'name' => 'Template 2 — Morning Report Pediatri (24 Slide)',
+                'description' => 'Template 24 slide khusus Pediatri: Identitas Anak & Orang Tua, Subjektif 2 slide, Riwayat Imunisasi/Prenatal/Natal/Neonatal/Makan/Tumbuh Kembang, PF IGD & Ruangan, Kurva Pertumbuhan WHO Otomatis (BB/U, PB/U, BB/PB), Lab DL/UL, Radiologis, Daftar Masalah, Assessment, dan Tabel Planning.',
+                'file_name' => 'morning-report-pediatri-24.pptx',
+                'is_default' => false,
+            ],
+        ];
+    }
+
+    public const PEDIATRIC_PLACEHOLDERS = [
+        'pediatric_case_title',
+        'patient_name',
+        'pediatric_age_dob',
+        'gender',
+        'patient_address',
+        'mother_name',
+        'mother_age',
+        'mother_education',
+        'mother_occupation',
+        'father_name',
+        'father_age',
+        'father_education',
+        'father_occupation',
+        'chief_complaint',
+        'anamnesis_type',
+        'hpi_pediatric_1',
+        'hpi_pediatric_2',
+        'pmh_allergy_pediatric',
+        'medications',
+        'family_history',
+        'hospitalization_surgery_history',
+        'immunization_history',
+        'prenatal_history',
+        'natal_history',
+        'neonatal_history',
+        'feeding_asi',
+        'feeding_sufor',
+        'feeding_mpasi',
+        'feeding_family',
+        'dev_gross_motor',
+        'dev_fine_motor',
+        'dev_speech',
+        'dev_social',
+        'social_history',
+        'general_condition',
+        'gcs',
+        'igd_ttv_bullets',
+        'exam_head_neck',
+        'exam_thorax',
+        'exam_abdomen',
+        'exam_extremities',
+        'ward_name',
+        'ward_general_condition',
+        'ward_gcs',
+        'ward_illness_severity',
+        'ward_ttv_bullets',
+        'weight_kg',
+        'height_cm',
+        'head_circumference_cm',
+        'muac_cm',
+        'ward_exam_head_neck',
+        'ward_exam_thorax',
+        'ward_exam_abdomen',
+        'ward_exam_extremities',
+        'ward_exam_genitalia',
+        'patient_physical_exam_note',
+        'physical_exam_image_note',
+        'pediatric_summary_banner',
+        'bb_u_range',
+        'bb_u_status',
+        'pb_u_label',
+        'pb_u_range',
+        'pb_u_status',
+        'bb_pb_label',
+        'bb_pb_range',
+        'bb_pb_status',
+        'lab_blood_impression_numbered',
+        'lab_blood_table',
+        'lab_urine_impression_1',
+        'lab_urine_impression_2',
+        'lab_urine_table',
+        'urine_collection_method',
+        'cxr_findings',
+        'cxr_image_note',
+        'pediatric_problem_list',
+        'diagnosis',
+        'secondary_diagnoses',
+        'complication_diagnoses',
+        'plan_1_no',
+        'plan_1_problem',
+        'plan_1_diagnostic',
+        'plan_1_therapy',
+        'plan_1_monitoring',
+        'plan_1_education',
+        'plan_2_no',
+        'plan_2_problem',
+        'plan_2_diagnostic',
+        'plan_2_therapy',
+        'plan_2_monitoring',
+        'plan_2_education',
+        'plan_3_no',
+        'plan_3_problem',
+        'plan_3_diagnostic',
+        'plan_3_therapy',
+        'plan_3_monitoring',
+        'plan_3_education',
+        'plan_4_no',
+        'plan_4_problem',
+        'plan_4_diagnostic',
+        'plan_4_therapy',
+        'plan_4_monitoring',
+        'plan_4_education',
+    ];
 
     public const PLACEHOLDERS = [
         'hospital_name',
@@ -95,9 +344,44 @@ class DefaultPptTemplateBuilder
         ?string $customLogoPath = null,
         string $variant = self::VARIANT_COMPLETE_15
     ): array {
-        return $variant === self::VARIANT_STANDARD_12
-            ? $this->buildTemplateStandard12($outputPath, $hospitalName)
-            : $this->buildTemplateComplete15($outputPath, $hospitalName);
+        return match ($variant) {
+            self::VARIANT_STANDARD_12 => $this->buildTemplateStandard12($outputPath, $hospitalName),
+            self::VARIANT_PEDIATRIC_24 => $this->buildTemplatePediatric24($outputPath, $hospitalName),
+            default => $this->buildTemplateComplete15($outputPath, $hospitalName),
+        };
+    }
+
+    public function buildTemplatePediatric24(string $outputPath, ?string $hospitalName = null): array
+    {
+        $hospital = $hospitalName ?: (string) config('ai_soap.hospital.name', 'RSUD Harapan Medika');
+        $slides = [
+            $this->slidePed1IdentitasPasien(),
+            $this->slidePed2SubjektifAnamnesis('1'),
+            $this->slidePed2SubjektifAnamnesis('2'),
+            $this->slidePed4AnamnesisRpdRpoRpk(),
+            $this->slidePed5AnamnesisMrsImunisasi(),
+            $this->slidePed6AnamnesisPrenatalNatalNeonatal(),
+            $this->slidePed7AnamnesisPemberianMakan(),
+            $this->slidePed8AnamnesisTumbuhKembangPsikososial(),
+            $this->slidePed9PemeriksaanFisikIgd(),
+            $this->slidePed10PemeriksaanFisikRuanganTtvAntropometri(),
+            $this->slidePed11PemeriksaanFisikRuanganRegio(),
+            $this->slidePed12PemeriksaanFisikRuanganGenitalia(),
+            $this->slidePed13WhoChart('who_bb_u_chart', 'BB/U', 'bb_u_range', 'bb_u_status', 'Kurva WHO Weight-for-age (BB/U)'),
+            $this->slidePed13WhoChart('who_pb_u_chart', '{{pb_u_label}}', 'pb_u_range', 'pb_u_status', 'Kurva WHO Length/Height-for-age (PB/U)'),
+            $this->slidePed13WhoChart('who_bb_pb_chart', '{{bb_pb_label}}', 'bb_pb_range', 'bb_pb_status', 'Kurva WHO Weight-for-length/height (BB/PB)'),
+            $this->slidePed16LabDl(),
+            $this->slidePed17LabUl('1'),
+            $this->slidePed17LabUl('2'),
+            $this->slidePed19Radiologis(),
+            $this->slidePed20DaftarMasalah(),
+            $this->slidePed21Assessment(),
+            $this->slidePed22PlanningSingle(1),
+            $this->slidePed22PlanningSingle(2),
+            $this->slidePed24PlanningDouble(),
+        ];
+
+        return $this->writePackage($outputPath, $hospital, $slides, 'Template Morning Report Pediatri (24 Slide)', self::PEDIATRIC_PLACEHOLDERS);
     }
 
     public function buildTemplateStandard12(string $outputPath, ?string $hospitalName = null): array
@@ -145,7 +429,7 @@ class DefaultPptTemplateBuilder
         return $this->writePackage($outputPath, $hospital, $slides, 'Contoh Lengkap Morning Report (15 Slide)');
     }
 
-    protected function writePackage(string $outputPath, string $hospital, array $slides, string $title): array
+    protected function writePackage(string $outputPath, string $hospital, array $slides, string $title, ?array $placeholders = null): array
     {
         $dir = dirname($outputPath);
         if (! is_dir($dir)) {
@@ -187,7 +471,7 @@ class DefaultPptTemplateBuilder
         return [
             'slide_count' => $slideCount,
             'file_size' => filesize($outputPath) ?: 0,
-            'detected_placeholders' => self::PLACEHOLDERS,
+            'detected_placeholders' => $placeholders ?? self::PLACEHOLDERS,
         ];
     }
 
@@ -585,6 +869,475 @@ class DefaultPptTemplateBuilder
         return $this->wrapSlide($shape);
     }
 
+    protected function slidePed1IdentitasPasien(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->styledShape(2, 'CaseBanner', 396000, 320000, 11400000, 560000, [
+            ['text' => '{{pediatric_case_title}}', 'size' => 2600, 'bold' => false, 'font' => $font],
+        ], ['fill' => 'FFA726', 'anchor' => 'ctr']);
+
+        $shapes .= $this->textBoxShape(3, 'SectionTitle', 396000, 1020000, 11000000, 460000, [
+            ['text' => 'Identitas Pasien', 'size' => 2000, 'bold' => false, 'font' => $font],
+        ]);
+
+        $shapes .= $this->textBoxShape(4, 'PatientLabels', 620000, 1520000, 2600000, 2100000, [
+            ['text' => 'Nama', 'size' => 1800, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 180],
+            ['text' => 'Usia / Tgl. Lahir', 'size' => 1800, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 180],
+            ['text' => 'Jenis Kelamin', 'size' => 1800, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 180],
+            ['text' => 'Alamat', 'size' => 1800, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 0],
+        ]);
+
+        $shapes .= $this->textBoxShape(5, 'PatientValues', 3250000, 1520000, 8400000, 2100000, [
+            ['text' => ': {{patient_name}}', 'size' => 1800, 'font' => $font, 'spcAft' => 180],
+            ['text' => ': {{pediatric_age_dob}}', 'size' => 1800, 'font' => $font, 'spcAft' => 180],
+            ['text' => ': {{gender}}', 'size' => 1800, 'font' => $font, 'spcAft' => 180],
+            ['text' => ': {{patient_address}}', 'size' => 1800, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        $shapes .= $this->textBoxShape(6, 'MotherHeader', 396000, 4120000, 4800000, 420000, [
+            ['text' => 'Ibu', 'size' => 1700, 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(7, 'MotherLabels', 620000, 4580000, 1750000, 1800000, [
+            ['text' => 'Nama', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 140],
+            ['text' => 'Usia', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 140],
+            ['text' => 'Pendidikan', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 140],
+            ['text' => 'Pekerjaan', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(8, 'MotherValues', 2400000, 4580000, 3200000, 1800000, [
+            ['text' => ': {{mother_name}}', 'size' => 1650, 'font' => $font, 'spcAft' => 140],
+            ['text' => ': {{mother_age}}', 'size' => 1650, 'font' => $font, 'spcAft' => 140],
+            ['text' => ': {{mother_education}}', 'size' => 1650, 'font' => $font, 'spcAft' => 140],
+            ['text' => ': {{mother_occupation}}', 'size' => 1650, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        $shapes .= $this->textBoxShape(9, 'FatherHeader', 5750000, 4120000, 4800000, 420000, [
+            ['text' => 'Ayah', 'size' => 1700, 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(10, 'FatherLabels', 5980000, 4580000, 1750000, 1800000, [
+            ['text' => 'Nama', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 140],
+            ['text' => 'Usia', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 140],
+            ['text' => 'Pendidikan', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 140],
+            ['text' => 'Pekerjaan', 'size' => 1650, 'font' => $font, 'bullet' => '●', 'marL' => 342900, 'indent' => -228600, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(11, 'FatherValues', 7760000, 4580000, 3900000, 1800000, [
+            ['text' => ': {{father_name}}', 'size' => 1650, 'font' => $font, 'spcAft' => 140],
+            ['text' => ': {{father_age}}', 'size' => 1650, 'font' => $font, 'spcAft' => 140],
+            ['text' => ': {{father_education}}', 'size' => 1650, 'font' => $font, 'spcAft' => 140],
+            ['text' => ': {{father_occupation}}', 'size' => 1650, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed2SubjektifAnamnesis(string $part): string
+    {
+        $font = 'Times New Roman';
+
+        if ($part === '1') {
+            $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+                ['text' => 'Subjektif - Anamnesis', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+            ]);
+            $shapes .= $this->textBoxShape(3, 'AnamnesisHeader', 396000, 940000, 11400000, 820000, [
+                ['text' => 'Keluhan Utama: {{chief_complaint}}', 'size' => 1550, 'bold' => true, 'font' => $font, 'spcAft' => 180],
+                ['text' => 'Riwayat Penyakit Sekarang ({{anamnesis_type}}):', 'size' => 1550, 'bold' => true, 'font' => $font, 'spcAft' => 0],
+            ]);
+            $shapes .= $this->textBoxShape(4, 'HpiBody', 396000, 1800000, 11400000, 4720000, [
+                ['text' => '{{hpi_pediatric_1}}', 'size' => 1450, 'font' => $font, 'spcAft' => 180],
+            ]);
+
+            return $this->wrapSlide($shapes);
+        }
+
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'Subjektif - Anamnesis (Lanjutan)', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'AnamnesisHeader', 396000, 940000, 11400000, 440000, [
+            ['text' => 'Riwayat Penyakit Sekarang (Lanjutan):', 'size' => 1550, 'bold' => true, 'font' => $font, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(4, 'HpiBody', 396000, 1420000, 11400000, 5100000, [
+            ['text' => '{{hpi_pediatric_2}}', 'size' => 1450, 'font' => $font, 'spcAft' => 180],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed4AnamnesisRpdRpoRpk(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'ANAMNESIS', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'Body', 460000, 960000, 11260000, 5500000, [
+            ['text' => 'Riwayat Penyakit Dahulu/Alergi:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 160],
+            ['text' => '{{pmh_allergy_pediatric}}', 'size' => 1500, 'font' => $font, 'spcAft' => 380],
+            ['text' => 'Riwayat Pengobatan:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 160],
+            ['text' => '{{medications}}', 'size' => 1500, 'font' => $font, 'spcAft' => 380],
+            ['text' => 'Riwayat Penyakit Keluarga:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 160],
+            ['text' => '{{family_history}}', 'size' => 1500, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed5AnamnesisMrsImunisasi(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'ANAMNESIS', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'Body', 460000, 960000, 11260000, 5500000, [
+            ['text' => 'Riwayat MRS/Operasi:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 180],
+            ['text' => '{{hospitalization_surgery_history}}', 'size' => 1500, 'font' => $font, 'spcAft' => 450],
+            ['text' => 'Riwayat Imunisasi:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 180],
+            ['text' => '{{immunization_history}}', 'size' => 1500, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed6AnamnesisPrenatalNatalNeonatal(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'ANAMNESIS', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'Body', 460000, 960000, 11260000, 5500000, [
+            ['text' => 'Riwayat Prenatal:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 140],
+            ['text' => '{{prenatal_history}}', 'size' => 1500, 'font' => $font, 'spcAft' => 420],
+            ['text' => 'Riwayat Natal:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 140],
+            ['text' => '{{natal_history}}', 'size' => 1500, 'font' => $font, 'spcAft' => 420],
+            ['text' => 'Riwayat Neonatal:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 140],
+            ['text' => '{{neonatal_history}}', 'size' => 1500, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed7AnamnesisPemberianMakan(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'ANAMNESIS', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'Body', 460000, 960000, 11260000, 5500000, [
+            ['text' => 'Riwayat Pemberian Makan:', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 220],
+            ['text' => 'ASI: {{feeding_asi}}', 'size' => 1500, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 240],
+            ['text' => 'Susu Formula (SUFOR): {{feeding_sufor}}', 'size' => 1500, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 240],
+            ['text' => 'MPASI: {{feeding_mpasi}}', 'size' => 1500, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 240],
+            ['text' => 'Makanan keluarga: {{feeding_family}}', 'size' => 1500, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed8AnamnesisTumbuhKembangPsikososial(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'ANAMNESIS', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'Body', 460000, 940000, 11260000, 5600000, [
+            ['text' => 'Riwayat Tumbuh Kembang:', 'size' => 1550, 'bold' => true, 'font' => $font, 'spcAft' => 160],
+            ['text' => 'Motorik kasar: {{dev_gross_motor}}', 'size' => 1450, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 110],
+            ['text' => 'Motorik halus: {{dev_fine_motor}}', 'size' => 1450, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 110],
+            ['text' => 'Kemampuan berbicara: {{dev_speech}}', 'size' => 1450, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 110],
+            ['text' => 'Kemampuan sosial: {{dev_social}}', 'size' => 1450, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 300],
+            ['text' => 'Riwayat Psikososial:', 'size' => 1550, 'bold' => true, 'font' => $font, 'spcAft' => 160],
+            ['text' => '{{social_history}}', 'size' => 1450, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed9PemeriksaanFisikIgd(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 460000, 260000, 11260000, 560000, [
+            ['text' => 'Pemeriksaan Fisik - IGD', 'size' => 2600, 'bold' => true, 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'LeftColumn', 460000, 960000, 5400000, 5500000, [
+            ['text' => 'Keadaan Umum', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 100],
+            ['text' => 'Keadaan Umum : {{general_condition}}', 'size' => 1350, 'font' => $font, 'spcAft' => 80],
+            ['text' => 'Kesadaran : {{gcs}}', 'size' => 1350, 'font' => $font, 'spcAft' => 260],
+            ['text' => 'TTV', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 100],
+            ['text' => '{{igd_ttv_bullets}}', 'size' => 1350, 'font' => $font, 'spcAft' => 260],
+            ['text' => 'Kepala/Leher', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 100],
+            ['text' => '{{exam_head_neck}}', 'size' => 1350, 'font' => $font, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(4, 'RightColumn', 6100000, 960000, 5620000, 5500000, [
+            ['text' => 'Thorax', 'size' => 1350, 'bold' => true, 'italic' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{exam_thorax}}', 'size' => 1300, 'font' => $font, 'spcAft' => 200],
+            ['text' => 'Abdomen', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{exam_abdomen}}', 'size' => 1300, 'font' => $font, 'spcAft' => 200],
+            ['text' => 'Ekstremitas', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{exam_extremities}}', 'size' => 1300, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed10PemeriksaanFisikRuanganTtvAntropometri(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 500000, 320000, 11200000, 560000, [
+            ['text' => 'Pemeriksaan Fisik - {{ward_name}}', 'size' => 2600, 'bold' => true, 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'LeftColumn', 500000, 1080000, 7400000, 5200000, [
+            ['text' => 'Keadaan Umum', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 180],
+            ['text' => 'Keadaan Umum : {{ward_general_condition}}', 'size' => 1600, 'font' => $font, 'spcAft' => 140],
+            ['text' => 'Kesadaran : {{ward_gcs}}', 'size' => 1600, 'font' => $font, 'spcAft' => 140],
+            ['text' => 'Keadaan Sakit : {{ward_illness_severity}}', 'size' => 1600, 'font' => $font, 'spcAft' => 420],
+            ['text' => 'TTV', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 180],
+            ['text' => '{{ward_ttv_bullets}}', 'size' => 1550, 'font' => $font, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(4, 'RightColumn', 8350000, 1080000, 3400000, 3600000, [
+            ['text' => 'Antropometri', 'size' => 1600, 'bold' => true, 'font' => $font, 'spcAft' => 200],
+            ['text' => 'BB : {{weight_kg}} kg', 'size' => 1600, 'font' => $font, 'bullet' => '●', 'marL' => 420000, 'indent' => -210000, 'spcAft' => 180],
+            ['text' => 'PB : {{height_cm}} cm', 'size' => 1600, 'font' => $font, 'bullet' => '●', 'marL' => 420000, 'indent' => -210000, 'spcAft' => 180],
+            ['text' => 'LK : {{head_circumference_cm}} cm', 'size' => 1600, 'font' => $font, 'bullet' => '●', 'marL' => 420000, 'indent' => -210000, 'spcAft' => 180],
+            ['text' => 'LILA : {{muac_cm}} cm', 'size' => 1600, 'font' => $font, 'bullet' => '●', 'marL' => 420000, 'indent' => -210000, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed11PemeriksaanFisikRuanganRegio(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 500000, 320000, 11200000, 560000, [
+            ['text' => 'Pemeriksaan Fisik - {{ward_name}}', 'size' => 2600, 'bold' => true, 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'LeftColumn', 500000, 980000, 6200000, 5500000, [
+            ['text' => 'Kepala/Leher', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{ward_exam_head_neck}}', 'size' => 1250, 'font' => $font, 'spcAft' => 180],
+            ['text' => 'Thorax', 'size' => 1350, 'bold' => true, 'italic' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{ward_exam_thorax}}', 'size' => 1250, 'font' => $font, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(4, 'RightColumn', 7100000, 980000, 4650000, 5500000, [
+            ['text' => 'Abdomen', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{ward_exam_abdomen}}', 'size' => 1250, 'font' => $font, 'spcAft' => 220],
+            ['text' => 'Ekstremitas', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{ward_exam_extremities}}', 'size' => 1250, 'font' => $font, 'spcAft' => 220],
+            ['text' => 'Genitalia', 'size' => 1350, 'bold' => true, 'font' => $font, 'spcAft' => 80],
+            ['text' => '{{ward_exam_genitalia}}', 'size' => 1250, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed12PemeriksaanFisikRuanganGenitalia(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 500000, 320000, 11200000, 560000, [
+            ['text' => 'Pemeriksaan Fisik - {{ward_name}}', 'size' => 2600, 'bold' => true, 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'Body', 500000, 1080000, 4600000, 5000000, [
+            ['text' => 'Pemeriksaan Fisik Pasien', 'size' => 1500, 'bold' => true, 'font' => $font, 'spcAft' => 200],
+            ['text' => '{{patient_physical_exam_note}}', 'size' => 1450, 'font' => $font, 'align' => 'just', 'spcAft' => 0],
+        ]);
+        $shapes .= $this->borderedSlotShape(4, 'ImageSlot_physical_exam_image', 5400000, 1080000, 6250000, 5000000, [
+            ['text' => '{{physical_exam_image_note}}', 'size' => 1400, 'font' => $font, 'align' => 'ctr'],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed13WhoChart(
+        string $slotName,
+        string $metricLabel,
+        string $rangeTag,
+        string $statusTag,
+        string $placeholderNote
+    ): string {
+        $font = 'Times New Roman';
+        $shapes = $this->styledShape(2, 'PatientBanner', 1560000, 460000, 9072000, 600000, [
+            ['text' => '{{pediatric_summary_banner}}', 'size' => 2000, 'bold' => false, 'align' => 'ctr', 'font' => $font],
+        ], ['fill' => 'A4C2F4', 'anchor' => 'ctr']);
+
+        $shapes .= $this->borderedSlotShape(3, 'ImageSlot_'.$slotName, 420000, 1550000, 7000000, 4800000, [
+            ['text' => $placeholderNote, 'size' => 1500, 'align' => 'ctr', 'font' => $font],
+        ]);
+
+        $shapes .= $this->styledShape(4, 'WhoResult', 7620000, 2750000, 4250000, 1750000, [
+            ['text' => "{$metricLabel} : {{{$rangeTag}}}", 'size' => 2200, 'bold' => false, 'align' => 'ctr', 'font' => $font, 'spcAft' => 280],
+            ['text' => "{{{$statusTag}}}", 'size' => 2200, 'bold' => false, 'align' => 'ctr', 'font' => $font, 'spcAft' => 0],
+        ], ['anchor' => 'ctr']);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed16LabDl(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'HASIL LABORATORIUM - DL', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'LabNotes', 380000, 1080000, 4250000, 5400000, [
+            ['text' => '{{lab_blood_impression_numbered}}', 'size' => 1350, 'font' => $font, 'spcAft' => 140],
+        ]);
+        $shapes .= $this->borderedSlotShape(4, 'ImageSlot_lab_blood_image', 4780000, 1450000, 7050000, 4500000, [
+            ['text' => '{{lab_blood_table}}', 'size' => 1250, 'font' => $font],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed17LabUl(string $part): string
+    {
+        $font = 'Times New Roman';
+        $slot = $part === '1' ? 'ImageSlot_lab_urine_image' : 'ImageSlot_lab_urine_image_2';
+        $impTag = $part === '1' ? '{{lab_urine_impression_1}}' : '{{lab_urine_impression_2}}';
+
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => "HASIL LABORATORIUM - UL ({$part})", 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'LabUrineNotes', 380000, 1020000, 4350000, 5500000, [
+            ['text' => $impTag, 'size' => 1300, 'font' => $font, 'spcAft' => 120],
+        ]);
+        $shapes .= $this->borderedSlotShape(4, $slot, 4900000, 1150000, 6900000, 4500000, [
+            ['text' => '{{lab_urine_table}}', 'size' => 1250, 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(5, 'UrineMethod', 4900000, 5820000, 6900000, 500000, [
+            ['text' => 'Metode pengambilan spesimen urine: {{urine_collection_method}}', 'size' => 1400, 'font' => $font, 'align' => 'ctr'],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed19Radiologis(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'HASIL RADIOLOGIS', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'CxrFindings', 420000, 1150000, 5650000, 5200000, [
+            ['text' => '{{cxr_findings}}', 'size' => 1500, 'font' => $font, 'spcAft' => 140],
+        ]);
+        $shapes .= $this->borderedSlotShape(4, 'ImageSlot_cxr_image', 6350000, 1150000, 5350000, 4900000, [
+            ['text' => '{{cxr_image_note}}', 'size' => 1400, 'font' => $font, 'align' => 'ctr'],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed20DaftarMasalah(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'DAFTAR MASALAH', 'size' => 2600, 'bold' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'ProblemBody', 560000, 1200000, 11050000, 5100000, [
+            ['text' => '{{pediatric_problem_list}}', 'size' => 1650, 'font' => $font, 'spcAft' => 180],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed21Assessment(): string
+    {
+        $font = 'Times New Roman';
+        $shapes = $this->textBoxShape(2, 'SlideTitle', 400000, 260000, 11392000, 560000, [
+            ['text' => 'ASSESSMENT', 'size' => 2600, 'bold' => true, 'italic' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+        $shapes .= $this->textBoxShape(3, 'AssessmentLabelPrimary', 560000, 1300000, 3500000, 1100000, [
+            ['text' => 'Diagnosis Utama', 'size' => 1850, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(4, 'AssessmentValuePrimary', 4150000, 1300000, 7450000, 1100000, [
+            ['text' => ': {{diagnosis}}', 'size' => 1850, 'font' => $font, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(5, 'AssessmentLabelSecondary', 560000, 2600000, 3500000, 1400000, [
+            ['text' => 'Diagnosis Penyerta', 'size' => 1850, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(6, 'AssessmentValueSecondary', 4150000, 2600000, 7450000, 1400000, [
+            ['text' => ': {{secondary_diagnoses}}', 'size' => 1850, 'font' => $font, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(7, 'AssessmentLabelComplication', 560000, 4200000, 3500000, 1400000, [
+            ['text' => 'Diagnosis Komplikasi', 'size' => 1850, 'font' => $font, 'bullet' => '●', 'marL' => 457200, 'indent' => -228600, 'spcAft' => 0],
+        ]);
+        $shapes .= $this->textBoxShape(8, 'AssessmentValueComplication', 4150000, 4200000, 7450000, 1400000, [
+            ['text' => ': {{complication_diagnoses}}', 'size' => 1850, 'font' => $font, 'spcAft' => 0],
+        ]);
+
+        return $this->wrapSlide($shapes);
+    }
+
+    protected function slidePed22PlanningSingle(int $num): string
+    {
+        $font = 'Times New Roman';
+        $title = $this->textBoxShape(2, 'SlideTitle', 400000, 180000, 11392000, 520000, [
+            ['text' => 'PLANNING', 'size' => 2400, 'bold' => true, 'italic' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+
+        $cols = [520000, 1450000, 1300000, 3100000, 2731000, 2731000];
+        $rowsXml = $this->pediatricPlanningHeaderRows($font);
+        $rowsXml .= $this->tableRow(4700000, [
+            $this->tableCell("{{plan_{$num}_no}}", ['size' => 1200, 'font' => $font]),
+            $this->tableCell("{{plan_{$num}_problem}}", ['size' => 1200, 'font' => $font]),
+            $this->tableCell("{{plan_{$num}_diagnostic}}", ['size' => 1150, 'font' => $font]),
+            $this->tableCell("{{plan_{$num}_therapy}}", ['size' => 1150, 'font' => $font]),
+            $this->tableCell("{{plan_{$num}_monitoring}}", ['size' => 1150, 'font' => $font]),
+            $this->tableCell("{{plan_{$num}_education}}", ['size' => 1150, 'font' => $font]),
+        ]);
+
+        $tbl = $this->tableGraphicFrame(3, 'PlanningTable_'.$num, 180000, 780000, 11832000, 5580000, $cols, $rowsXml);
+
+        return $this->wrapSlide($title.$tbl);
+    }
+
+    protected function slidePed24PlanningDouble(): string
+    {
+        $font = 'Times New Roman';
+        $title = $this->textBoxShape(2, 'SlideTitle', 400000, 180000, 11392000, 520000, [
+            ['text' => 'PLANNING', 'size' => 2400, 'bold' => true, 'italic' => true, 'align' => 'ctr', 'font' => $font],
+        ]);
+
+        $cols = [520000, 1450000, 1300000, 3100000, 2731000, 2731000];
+        $rowsXml = $this->pediatricPlanningHeaderRows($font);
+        $rowsXml .= $this->tableRow(2700000, [
+            $this->tableCell('{{plan_3_no}}', ['size' => 1150, 'font' => $font]),
+            $this->tableCell('{{plan_3_problem}}', ['size' => 1150, 'font' => $font]),
+            $this->tableCell('{{plan_3_diagnostic}}', ['size' => 1100, 'font' => $font]),
+            $this->tableCell('{{plan_3_therapy}}', ['size' => 1100, 'font' => $font]),
+            $this->tableCell('{{plan_3_monitoring}}', ['size' => 1100, 'font' => $font]),
+            $this->tableCell('{{plan_3_education}}', ['size' => 1100, 'font' => $font]),
+        ]);
+        $rowsXml .= $this->tableRow(2000000, [
+            $this->tableCell('{{plan_4_no}}', ['size' => 1150, 'font' => $font]),
+            $this->tableCell('{{plan_4_problem}}', ['size' => 1150, 'font' => $font]),
+            $this->tableCell('{{plan_4_diagnostic}}', ['size' => 1100, 'font' => $font]),
+            $this->tableCell('{{plan_4_therapy}}', ['size' => 1100, 'font' => $font]),
+            $this->tableCell('{{plan_4_monitoring}}', ['size' => 1100, 'font' => $font]),
+            $this->tableCell('{{plan_4_education}}', ['size' => 1100, 'font' => $font]),
+        ]);
+
+        $tbl = $this->tableGraphicFrame(3, 'PlanningTable_3_4', 180000, 780000, 11832000, 5580000, $cols, $rowsXml);
+
+        return $this->wrapSlide($title.$tbl);
+    }
+
+    protected function pediatricPlanningHeaderRows(string $font): string
+    {
+        $rows = $this->tableRow(440000, [
+            $this->tableCell('No', ['bold' => true, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'rowSpan' => 2, 'font' => $font]),
+            $this->tableCell('Problem', ['bold' => true, 'italic' => true, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'rowSpan' => 2, 'font' => $font]),
+            $this->tableCell('Planning', ['bold' => true, 'italic' => true, 'size' => 1250, 'align' => 'ctr', 'anchor' => 'ctr', 'gridSpan' => 4, 'font' => $font]),
+            $this->tableCell('', ['hMerge' => true]),
+            $this->tableCell('', ['hMerge' => true]),
+            $this->tableCell('', ['hMerge' => true]),
+        ]);
+
+        $rows .= $this->tableRow(440000, [
+            $this->tableCell('', ['vMerge' => true]),
+            $this->tableCell('', ['vMerge' => true]),
+            $this->tableCell('Diagnostic', ['bold' => true, 'italic' => true, 'size' => 1200, 'align' => 'ctr', 'anchor' => 'ctr', 'font' => $font]),
+            $this->tableCell('Terapi', ['bold' => true, 'size' => 1200, 'align' => 'ctr', 'anchor' => 'ctr', 'font' => $font]),
+            $this->tableCell('Monitoring', ['bold' => true, 'italic' => true, 'size' => 1200, 'align' => 'ctr', 'anchor' => 'ctr', 'font' => $font]),
+            $this->tableCell('Edukasi', ['bold' => true, 'size' => 1200, 'align' => 'ctr', 'anchor' => 'ctr', 'font' => $font]),
+        ]);
+
+        return $rows;
+    }
+
     protected function wrapSlide(string $innerShapesXml): string
     {
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -611,18 +1364,30 @@ class DefaultPptTemplateBuilder
         return $this->buildShape($id, $name, $x, $y, $cx, $cy, $paragraphs, true);
     }
 
-    protected function buildShape(int $id, string $name, int $x, int $y, int $cx, int $cy, array $paragraphs, bool $withBorder): string
+    protected function styledShape(int $id, string $name, int $x, int $y, int $cx, int $cy, array $paragraphs, array $opts = []): string
+    {
+        return $this->buildShape($id, $name, $x, $y, $cx, $cy, $paragraphs, false, $opts);
+    }
+
+    protected function buildShape(int $id, string $name, int $x, int $y, int $cx, int $cy, array $paragraphs, bool $withBorder, array $opts = []): string
     {
         $escName = htmlspecialchars($name, ENT_XML1 | ENT_QUOTES, 'UTF-8');
-        $fillAndBorder = $withBorder
-            ? '<a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>'
-            : '<a:noFill/>';
+        if (! empty($opts['fill'])) {
+            $fillClr = htmlspecialchars((string) $opts['fill'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
+            $fillAndBorder = "<a:solidFill><a:srgbClr val=\"{$fillClr}\"/></a:solidFill>";
+        } elseif ($withBorder) {
+            $fillAndBorder = '<a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>';
+        } else {
+            $fillAndBorder = '<a:noFill/>';
+        }
 
         $pXml = '';
         foreach ($paragraphs as $p) {
             $txt = htmlspecialchars((string) $p['text'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
             $sz = (int) ($p['size'] ?? 1500);
             $b = ! empty($p['bold']) ? ' b="1"' : '';
+            $it = ! empty($p['italic']) ? ' i="1"' : '';
+            $font = htmlspecialchars((string) ($p['font'] ?? 'Arial'), ENT_XML1 | ENT_QUOTES, 'UTF-8');
             $pPrAttrs = '';
             if (isset($p['marL'])) {
                 $pPrAttrs .= ' marL="'.(int) $p['marL'].'"';
@@ -638,16 +1403,18 @@ class DefaultPptTemplateBuilder
             $bulletXml = '';
             if (! empty($p['bullet'])) {
                 $buChar = htmlspecialchars((string) $p['bullet'], ENT_XML1 | ENT_QUOTES, 'UTF-8');
-                $bulletXml = "<a:buFont typeface=\"Arial\"/><a:buChar char=\"{$buChar}\"/>";
+                $bulletXml = "<a:buFont typeface=\"{$font}\"/><a:buChar char=\"{$buChar}\"/>";
             }
-            $pXml .= "<a:p><a:pPr{$pPrAttrs}>{$spcBef}{$spcAft}{$bulletXml}</a:pPr><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:rPr><a:t xml:space=\"preserve\">{$txt}</a:t></a:r></a:p>";
+            $pXml .= "<a:p><a:pPr{$pPrAttrs}>{$spcBef}{$spcAft}{$bulletXml}</a:pPr><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}{$it}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"{$font}\"/></a:rPr><a:t xml:space=\"preserve\">{$txt}</a:t></a:r></a:p>";
         }
+
+        $anchorAttr = ! empty($opts['anchor']) ? ' anchor="'.htmlspecialchars((string) $opts['anchor'], ENT_XML1 | ENT_QUOTES, 'UTF-8').'"' : '';
 
         return '<p:sp>'
             ."<p:nvSpPr><p:cNvPr id=\"{$id}\" name=\"{$escName}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr>"
             ."<p:spPr><a:xfrm><a:off x=\"{$x}\" y=\"{$y}\"/><a:ext cx=\"{$cx}\" cy=\"{$cy}\"/></a:xfrm>"
             ."<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{$fillAndBorder}</p:spPr>"
-            ."<p:txBody><a:bodyPr wrap=\"square\" lIns=\"91440\" tIns=\"68580\" rIns=\"91440\" bIns=\"68580\"><a:normAutofit fontScale=\"85000\" lnSpcReduction=\"10000\"/></a:bodyPr><a:lstStyle/>{$pXml}</p:txBody>"
+            ."<p:txBody><a:bodyPr wrap=\"square\"{$anchorAttr} lIns=\"91440\" tIns=\"68580\" rIns=\"91440\" bIns=\"68580\"><a:normAutofit fontScale=\"85000\" lnSpcReduction=\"10000\"/></a:bodyPr><a:lstStyle/>{$pXml}</p:txBody>"
             .'</p:sp>';
     }
 
@@ -696,6 +1463,7 @@ class DefaultPptTemplateBuilder
         $anchor = $opts['anchor'] ?? 't';
         $fill = $opts['fill'] ?? 'FFFFFF';
         $borderColor = $opts['borderColor'] ?? '000000';
+        $font = htmlspecialchars((string) ($opts['font'] ?? 'Arial'), ENT_XML1 | ENT_QUOTES, 'UTF-8');
         $escText = htmlspecialchars($text, ENT_XML1 | ENT_QUOTES, 'UTF-8');
 
         $borders = "<a:lnL w=\"6350\"><a:solidFill><a:srgbClr val=\"{$borderColor}\"/></a:solidFill></a:lnL>"
@@ -705,7 +1473,7 @@ class DefaultPptTemplateBuilder
 
         return "<a:tc{$attrs}>"
             .'<a:txBody><a:bodyPr wrap="square"/><a:lstStyle/>'
-            ."<a:p><a:pPr{$algn}/><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}{$i}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:rPr><a:t xml:space=\"preserve\">{$escText}</a:t></a:r></a:p>"
+            ."<a:p><a:pPr{$algn}/><a:r><a:rPr lang=\"id-ID\" sz=\"{$sz}\"{$b}{$i}><a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill><a:latin typeface=\"{$font}\"/></a:rPr><a:t xml:space=\"preserve\">{$escText}</a:t></a:r></a:p>"
             .'</a:txBody>'
             ."<a:tcPr marL=\"100000\" marR=\"100000\" marT=\"75000\" marB=\"75000\" anchor=\"{$anchor}\">{$borders}<a:solidFill><a:srgbClr val=\"{$fill}\"/></a:solidFill></a:tcPr>"
             .'</a:tc>';

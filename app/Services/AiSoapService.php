@@ -196,6 +196,9 @@ class AiSoapService
         if (! str_contains($systemPrompt, 'dx_primary')) {
             $systemPrompt .= "\n\nTAMBAHAN WAJIB: Sertakan objek \"morning_report_structured\" berisi: \"hpi\" (narasi Riwayat Penyakit Sekarang Slide 2 dalam bahasa medis Indonesia yang rapi dan profesional), \"temporary_problem_list\" (daftar masalah sementara bernomor 1. ..., 2. ... dari keluhan, TTV/PF abnormal, dan temuan lab yang tercatat), \"permanent_problem_list\" (tulis tiap judul masalah/diagnosis pada baris tanpa bullet lalu sub-poin pendukung singkat berawalan '- ' di bawahnya, misal: DM hiperglikemi\\n- Penurunan BB\\n- GDS > 600, dari fakta klinis & lab pasien tanpa mengarang data), \"dx_primary\" (objek {\"name\",\"pdx\",\"ptx\",\"pmx\",\"education\"} berbasis temuan Pasien, S, O, serta Lab/EKG/CXR), \"dx_secondary_1\", \"dx_secondary_2\", \"dx_secondary_3\", \"dx_complication\" (masing-masing objek {\"name\",\"pdx\",\"ptx\",\"pmx\",\"education\"} atau string kosong jika tidak ada temuan pendukung), \"differential_diagnosis\", dan \"medication_plan\".";
         }
+        if (! str_contains($systemPrompt, 'polished_histories')) {
+            $systemPrompt .= "\n\nTAMBAHAN RIWAYAT & LAB PEDIATRI: Jika ada data riwayat (past_medical_history, allergy_history, medication_history, family_history, hospitalization_history, social_history, atau morning_report_structured.pediatric seperti immunization_history, prenatal_history, natal_history, neonatal_history, feeding_asi, feeding_sufor, feeding_mpasi, feeding_family, dev_gross_motor, dev_fine_motor, dev_speech, dev_social), susun kembali kalimatnya agar baku dan profesional sesuai template di objek \"morning_report_structured.polished_histories\" tanpa mengubah angka atau mengarang fakta (kosongkan/lewati key yang tidak ada di input). Jika ada data lab_blood/lab_chemistry_summary atau lab_urine, sertakan pula penjelasan bernomor per parameter pada \"morning_report_structured.pediatric_lab_blood_numbered\", \"pediatric_lab_urine_1\", dan \"pediatric_lab_urine_2\".";
+        }
 
         $userMessage = "Berikut data klinis pasien (gunakan HANYA fakta di bawah ini):\n"
             .json_encode($clinicalData, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
@@ -285,7 +288,7 @@ ATURAN WAJIB:
 5. Susun juga kolom Assessment & Planning (`temporary_problem_list`, `permanent_problem_list`, `diagnosis`, `diagnostic_plan`, `therapy`, `monitoring_plan`, `education`, `medication_plan`, `secondary_diagnoses`, `complication_diagnoses`, `differential_diagnosis`, serta `dx_secondary_1_name`..`dx_complication_education` jika ada) secara klinis yang masuk akal dan HANYA berdasar fakta catatan + hasil pemeriksaan penunjang yang ada.
 6. Kembalikan HANYA JSON valid berisi key berikut (isi "" jika tidak relevan/tidak tercatat):
 {
-  "patient_name": "", "medical_record_number": "", "gender": "L atau P atau ''", "age": "",
+  "patient_name": "", "medical_record_number": "", "gender": "L atau P atau ''", "age": "", "dob": "YYYY-MM-DD atau ''",
   "address": "", "religion": "", "education_level": "", "occupation": "",
   "exam_date": "", "department": "", "anamnesis_type": "",
   "chief_complaint": "", "complaint_onset": "", "complaint_location": "",
@@ -302,7 +305,19 @@ ATURAN WAJIB:
   "dx_secondary_1_name": "", "dx_secondary_1_pdx": "", "dx_secondary_1_ptx": "", "dx_secondary_1_pmx": "", "dx_secondary_1_education": "",
   "dx_secondary_2_name": "", "dx_secondary_2_pdx": "", "dx_secondary_2_ptx": "", "dx_secondary_2_pmx": "", "dx_secondary_2_education": "",
   "dx_secondary_3_name": "", "dx_secondary_3_pdx": "", "dx_secondary_3_ptx": "", "dx_secondary_3_pmx": "", "dx_secondary_3_education": "",
-  "dx_complication_name": "", "dx_complication_pdx": "", "dx_complication_ptx": "", "dx_complication_pmx": "", "dx_complication_education": ""
+  "dx_complication_name": "", "dx_complication_pdx": "", "dx_complication_ptx": "", "dx_complication_pmx": "", "dx_complication_education": "",
+  "pediatric": {
+    "dob": "", "mother_name": "", "mother_age": "", "mother_education": "", "mother_occupation": "",
+    "father_name": "", "father_age": "", "father_education": "", "father_occupation": "",
+    "immunization_history": "", "prenatal_history": "", "natal_history": "", "neonatal_history": "",
+    "feeding_asi": "", "feeding_sufor": "", "feeding_mpasi": "", "feeding_family": "",
+    "dev_gross_motor": "", "dev_fine_motor": "", "dev_speech": "", "dev_social": "",
+    "ward_name": "", "ward_general_condition": "", "ward_gcs": "", "ward_illness_severity": "",
+    "ward_bp": "", "ward_temp": "", "ward_hr": "", "ward_rr": "", "ward_spo2": "",
+    "weight_kg": "", "height_cm": "", "head_circumference_cm": "", "muac_cm": "",
+    "ward_exam_head_neck": "", "ward_exam_thorax": "", "ward_exam_abdomen": "", "ward_exam_extremities": "",
+    "ward_exam_genitalia": "", "patient_physical_exam_note": "", "problem_list": ""
+  }
 }
 PROMPT;
 
@@ -346,6 +361,23 @@ PROMPT;
         $merged = $baseFields;
         foreach ($decoded as $key => $val) {
             if (! is_string($key)) {
+                continue;
+            }
+            if ($key === 'pediatric' && is_array($val)) {
+                $cleanPed = [];
+                foreach ($val as $pKey => $pVal) {
+                    $pFlat = $this->flattenAiText($pVal);
+                    if ($pFlat !== '' && $pFlat !== '-' && ! str_starts_with($pFlat, '[Belum terisi')) {
+                        $cleanPed[(string) $pKey] = $pFlat;
+                    }
+                }
+                if ($cleanPed !== []) {
+                    $merged['pediatric'] = array_merge(is_array($merged['pediatric'] ?? null) ? $merged['pediatric'] : [], $cleanPed);
+                    if (! empty($baseFields['pediatric']['patient_physical_exam_note'])) {
+                        $merged['pediatric']['patient_physical_exam_note'] = $baseFields['pediatric']['patient_physical_exam_note'];
+                    }
+                }
+
                 continue;
             }
             $flat = $this->flattenAiText($val);
@@ -864,18 +896,74 @@ PROMPT;
             ]
             : $inferred['dx_primary'];
 
-        return [
+        $manualSec = array_values(array_filter(array_map(
+            'trim',
+            preg_split('/\r\n|\r|\n|;/', (string) ($a['secondary_diagnoses'] ?? '')) ?: []
+        )));
+        $manualComp = array_values(array_filter(array_map(
+            'trim',
+            preg_split('/\r\n|\r|\n|;/', (string) ($a['complication_diagnoses'] ?? '')) ?: []
+        )));
+
+        $dxSec1 = $inferred['dx_secondary_1'];
+        if (($dxSec1['name'] ?? '') === '' && isset($manualSec[0])) {
+            $dxSec1['name'] = $manualSec[0];
+        }
+        $dxSec2 = $inferred['dx_secondary_2'];
+        if (($dxSec2['name'] ?? '') === '' && isset($manualSec[1])) {
+            $dxSec2['name'] = $manualSec[1];
+        }
+        $dxSec3 = $inferred['dx_secondary_3'];
+        if (($dxSec3['name'] ?? '') === '' && isset($manualSec[2])) {
+            $dxSec3['name'] = $manualSec[2];
+        }
+        $dxComp = $inferred['dx_complication'];
+        if (($dxComp['name'] ?? '') === '' && isset($manualComp[0])) {
+            $dxComp['name'] = $manualComp[0];
+        }
+
+        $structured = [
             'hpi' => $this->expandClinicalShorthand($s['history_of_present_illness'] ?? ''),
             'temporary_problem_list' => $tempList,
             'permanent_problem_list' => $permList,
             'dx_primary' => $dxPrimary,
-            'dx_secondary_1' => $inferred['dx_secondary_1'],
-            'dx_secondary_2' => $inferred['dx_secondary_2'],
-            'dx_secondary_3' => $inferred['dx_secondary_3'],
-            'dx_complication' => $inferred['dx_complication'],
+            'dx_secondary_1' => $dxSec1,
+            'dx_secondary_2' => $dxSec2,
+            'dx_secondary_3' => $dxSec3,
+            'dx_complication' => $dxComp,
             'differential_diagnosis' => trim((string) ($a['differential_diagnosis'] ?? '')) ?: $inferred['differential_diagnosis'],
             'medication_plan' => trim((string) ($p['medication_plan'] ?? '')) ?: $inferred['medication_plan'],
         ];
+
+        $polishedHistories = $this->buildPolishedHistories($data);
+        if ($polishedHistories !== []) {
+            $structured['polished_histories'] = $polishedHistories;
+        }
+
+        $ocrHelper = app(OcrExtractionService::class);
+        $pedInput = is_array($mr['pediatric'] ?? null) ? $mr['pediatric'] : [];
+        $bloodLines = trim(implode("\n", array_filter([
+            trim((string) ($o['lab_blood'] ?? '')),
+            trim((string) ($mr['lab_chemistry_summary'] ?? '')),
+        ])));
+        if ($bloodLines !== '' && trim((string) ($pedInput['lab_blood_impression_numbered'] ?? '')) === '') {
+            $enrichedBlood = $ocrHelper->enrichNumberedLabExplanations('lab_blood', ['lab_blood' => $bloodLines]);
+            if (! empty($enrichedBlood['lab_blood_impression_numbered'])) {
+                $structured['pediatric_lab_blood_numbered'] = $enrichedBlood['lab_blood_impression_numbered'];
+            }
+        }
+        $urineLines = trim((string) ($o['lab_urine'] ?? ''));
+        if ($urineLines !== '' && trim((string) ($pedInput['lab_urine_impression_1'] ?? '')) === '' && trim((string) ($pedInput['lab_urine_impression_2'] ?? '')) === '') {
+            $enrichedUrine = $ocrHelper->enrichNumberedLabExplanations('lab_urine', ['lab_urine' => $urineLines]);
+            if (! empty($enrichedUrine['lab_urine_impression_1'])) {
+                $structured['pediatric_lab_urine_1'] = $enrichedUrine['lab_urine_impression_1'];
+            }
+            if (! empty($enrichedUrine['lab_urine_impression_2'])) {
+                $structured['pediatric_lab_urine_2'] = $enrichedUrine['lab_urine_impression_2'];
+            }
+        }
+
+        return $structured;
     }
 
     /**
@@ -914,6 +1002,43 @@ PROMPT;
         $candidates = [];
         $complication = $emptyDx;
         $permBlocks = [];
+
+        if (preg_match('/(diare|bab\s+cair|gastroenteritis|\bgea\b|mencret)/i', $clinicalCorpus)) {
+            $candidates[] = [
+                'name' => 'Gastroenteritis Akut (GEA)',
+                'pdx' => "- Darah lengkap, elektrolit serum\n- Feses lengkap bila perlu",
+                'ptx' => "- Terapi rehidrasi sesuai derajat dehidrasi\n- Zinc 20 mg PO 1x1 selama 10 hari\n- Simtomatis sesuai keluhan (antipiretik/antiemetik)",
+                'pmx' => '- Frekuensi BAB, muntah, tanda vital, dan tanda dehidrasi',
+                'education' => '- Edukasi tanda bahaya dehidrasi, lanjutkan asupan cairan/ASI/MPASI, dan higienitas',
+            ];
+            $permBlocks[] = "Gastroenteritis Akut (GEA)\n- Keluhan BAB cair / diare akut tercatat";
+        }
+
+        if (preg_match('/(dehidrasi\s*berat|dehidrasi\s*ringan|dehidrasi\s*sedang|mata\s*(?:tampak\s*)?cekung|mata\s*cowong|turgor\s*kulit\s*(?:menurun|kembali)|crt\s*>\s*2|popok.*kering)/i', $clinicalCorpus)) {
+            $isSevere = (bool) preg_match('/(dehidrasi\s*berat|crt\s*>\s*2|turgor.*>\s*2|lemas)/i', $clinicalCorpus);
+            $dehidName = $isSevere ? 'Dehidrasi Berat' : 'Dehidrasi Ringan-Sedang';
+            $complication = [
+                'name' => $dehidName,
+                'pdx' => '- Evaluasi derajat dehidrasi dan elektrolit serum',
+                'ptx' => $isSevere
+                    ? "- Rehidrasi intravena Ringer Laktat 100 mL/kgBB sesuai usia\n- Evaluasi ulang status hidrasi berkala"
+                    : '- Rehidrasi cairan oral/parenteral sesuai status hidrasi',
+                'pmx' => '- Tanda vital, CRT, turgor kulit, diuresis, dan keseimbangan cairan',
+                'education' => '- Jelaskan tujuan rehidrasi dan tanda bahaya dehidrasi berulang',
+            ];
+            $permBlocks[] = "{$dehidName}\n- Tanda penurunan cairan tubuh tercatat";
+        }
+
+        if (preg_match('/(ekskoriasi|lecet.*oue|orifisium\s+uretra)/i', $clinicalCorpus) && ($complication['name'] ?? '') === '') {
+            $complication = [
+                'name' => 'Ekskoriasi OUE',
+                'pdx' => '- Evaluasi lokal area perineum / OUE',
+                'ptx' => '- Kompres NaCl 0,9% hangat dan salep pelindung kulit bila perlu',
+                'pmx' => '- Perbaikan eritema dan tanda infeksi sekunder lokal',
+                'education' => '- Ganti popok secara berkala dan jaga kebersihan area perineum',
+            ];
+            $permBlocks[] = "Ekskoriasi OUE\n- Temuan iritasi lokal sekitar OUE";
+        }
 
         if (preg_match('/(hiperglikem|gda|gds|glukosa\s*4\+|glukosuria|polidips|poliuri|\bdm\b|diabetes)/i', $clinicalCorpus)) {
             $candidates[] = [
@@ -983,7 +1108,7 @@ PROMPT;
             $permBlocks[] = "Anemia / Penurunan Hematokrit\n- Penurunan parameter eritrosit tercatat";
         }
 
-        if (preg_match('/(tinea|jamur\s*\d+|jamur)/i', $clinicalCorpus)) {
+        if (preg_match('/(tinea|jamur\s*\d+|jamur)/i', $clinicalCorpus) && ($complication['name'] ?? '') === '') {
             $complication = [
                 'name' => 'Tinea / Infeksi Jamur',
                 'pdx' => "- Pemeriksaan KOH 10–20%\n- Kultur jamur bila diperlukan",
@@ -1040,6 +1165,27 @@ PROMPT;
         $isBlank = fn ($val): bool => in_array($this->flattenAiText($val), ['', '-'], true);
 
         foreach ($existing as $key => $value) {
+            if ($key === 'polished_histories') {
+                continue;
+            }
+            if ($key === 'pediatric' && is_array($value)) {
+                $mergedPed = array_replace_recursive(
+                    is_array($generated['pediatric'] ?? null) ? $generated['pediatric'] : [],
+                    $value
+                );
+                if (trim((string) ($mergedPed['lab_blood_impression_numbered'] ?? '')) === '' && ! empty($generated['pediatric_lab_blood_numbered'])) {
+                    $mergedPed['lab_blood_impression_numbered'] = $generated['pediatric_lab_blood_numbered'];
+                }
+                if (trim((string) ($mergedPed['lab_urine_impression_1'] ?? '')) === '' && ! empty($generated['pediatric_lab_urine_1'])) {
+                    $mergedPed['lab_urine_impression_1'] = $generated['pediatric_lab_urine_1'];
+                }
+                if (trim((string) ($mergedPed['lab_urine_impression_2'] ?? '')) === '' && ! empty($generated['pediatric_lab_urine_2'])) {
+                    $mergedPed['lab_urine_impression_2'] = $generated['pediatric_lab_urine_2'];
+                }
+                $generated['pediatric'] = $mergedPed;
+
+                continue;
+            }
             if (is_array($value) && ! array_is_list($value)) {
                 $genSub = is_array($generated[$key] ?? null) ? $generated[$key] : [];
                 foreach ($value as $subKey => $subVal) {
@@ -1094,6 +1240,144 @@ PROMPT;
         $expanded = preg_replace(array_keys($replacements), array_values($replacements), $value) ?? $value;
 
         return trim($expanded);
+    }
+
+    /**
+     * Polish all non-empty patient history ("Riwayat") fields into formal Morning Report Indonesian sentences.
+     *
+     * @return array<string, string>
+     */
+    protected function buildPolishedHistories(array $data): array
+    {
+        $s = is_array($data['subjective'] ?? null) ? $data['subjective'] : [];
+        $mr = is_array($data['morning_report_structured'] ?? null) ? $data['morning_report_structured'] : [];
+        $ped = is_array($mr['pediatric'] ?? null) ? $mr['pediatric'] : [];
+
+        $candidates = [
+            'past_medical_history' => $s['past_medical_history'] ?? null,
+            'allergy_history' => $s['allergy_history'] ?? null,
+            'medication_history' => $s['medication_history'] ?? null,
+            'family_history' => $s['family_history'] ?? null,
+            'hospitalization_history' => $s['hospitalization_history'] ?? null,
+            'social_history' => $s['social_history'] ?? null,
+            'immunization_history' => $ped['immunization_history'] ?? null,
+            'prenatal_history' => $ped['prenatal_history'] ?? null,
+            'natal_history' => $ped['natal_history'] ?? null,
+            'neonatal_history' => $ped['neonatal_history'] ?? null,
+            'feeding_asi' => $ped['feeding_asi'] ?? null,
+            'feeding_sufor' => $ped['feeding_sufor'] ?? null,
+            'feeding_mpasi' => $ped['feeding_mpasi'] ?? null,
+            'feeding_family' => $ped['feeding_family'] ?? null,
+            'dev_gross_motor' => $ped['dev_gross_motor'] ?? null,
+            'dev_fine_motor' => $ped['dev_fine_motor'] ?? null,
+            'dev_speech' => $ped['dev_speech'] ?? null,
+            'dev_social' => $ped['dev_social'] ?? null,
+        ];
+
+        $polished = [];
+        foreach ($candidates as $field => $rawVal) {
+            $clean = trim((string) $rawVal);
+            if ($clean === '') {
+                continue;
+            }
+            $polished[$field] = $this->polishHistoryField($field, $clean);
+        }
+
+        return $polished;
+    }
+
+    protected function polishHistoryField(string $field, string $raw): string
+    {
+        $negativeMap = [
+            'past_medical_history' => 'Riwayat keluhan serupa sebelumnya disangkal.',
+            'allergy_history' => 'Riwayat alergi makanan dan obat-obatan disangkal.',
+            'medication_history' => 'Riwayat pengobatan sebelumnya disangkal.',
+            'family_history' => 'Riwayat anggota keluarga dengan keluhan serupa dan penyakit kronis/infeksi menahun disangkal.',
+            'hospitalization_history' => "Riwayat menjalani rawat inap (MRS) disangkal.\nRiwayat tindakan operasi sebelumnya disangkal.",
+            'immunization_history' => 'Riwayat imunisasi disangkal / belum dilakukan.',
+            'feeding_asi' => 'Pasien tidak mendapatkan ASI.',
+            'feeding_sufor' => 'Pasien tidak mendapatkan susu formula.',
+            'feeding_mpasi' => 'Pasien belum mendapatkan MPASI.',
+            'feeding_family' => 'Pasien belum mendapatkan makanan keluarga.',
+        ];
+
+        $lines = array_values(array_filter(array_map(
+            static fn (string $line): string => ltrim(trim($line), "-•●* \t"),
+            preg_split('/\r\n|\r|\n/', $raw) ?: []
+        )));
+
+        if ($lines === []) {
+            return $raw;
+        }
+
+        if (count($lines) === 1 && preg_match('/^(?:-|−|\(-\)|tidak\s*ada|disangkal|gaada|ga\s*ada|ga\s*pernah|gapernah|tidak\s*pernah|belum|blm|nihil|negatif|riwayat\s+(?:alergi|opname|mrs|operasi)\s*:\s*\(-\))$/iu', $lines[0])) {
+            return $negativeMap[$field] ?? $lines[0];
+        }
+
+        $historyReplacements = [
+            '/\briw\.?\b/i' => 'riwayat',
+            '/\bkel\.?\b/i' => 'keluarga',
+            '/\bpx\b/i' => 'pasien',
+            '/\bsmrs\b/i' => 'SMRS',
+            '/\bbbl\b/i' => 'berat badan lahir (BBL)',
+            '/\bpbl\b/i' => 'panjang badan lahir (PBL)',
+            '/\bsc\b/i' => 'sectio caesarea (SC)',
+            '/\banc\b/i' => 'kontrol antenatal care (ANC)',
+            '/\bsufor\b/i' => 'susu formula',
+            '/\bmpasi\b/i' => 'MPASI',
+            '/\bmrs\b/i' => 'rawat inap (MRS)',
+            '/\bop\b/i' => 'operasi',
+            '/\b(\d+)\s*x\s*\/\s*hr\b/i' => '$1 kali sehari',
+            '/\b(\d+)\s*x\s*\/\s*hari\b/i' => '$1 kali sehari',
+            '/\b(\d+)\s*x\b/i' => '$1 kali',
+            '/\b(\d+)\s*gr\b/i' => '$1 gram',
+            '/\b(\d+)\s*g\b/i' => '$1 gram',
+        ];
+
+        $outLines = [];
+        foreach ($lines as $line) {
+            $expanded = $this->expandClinicalShorthand($line);
+            $expanded = preg_replace(array_keys($historyReplacements), array_values($historyReplacements), $expanded) ?? $expanded;
+            $expanded = trim((string) preg_replace('/\s{2,}/', ' ', $expanded));
+            if ($expanded === '') {
+                continue;
+            }
+            if (preg_match('/^(?:-|−|\(-\)|tidak\s*ada|disangkal|gaada|ga\s*ada|ga\s*pernah|gapernah|tidak\s*pernah|nihil|negatif)$/iu', $expanded)) {
+                $outLines[] = $negativeMap[$field] ?? $expanded;
+
+                continue;
+            }
+            if (preg_match('/^(?:riwayat\s+)?(?:rawat\s+inap\s*\(mrs\)|mrs|opname)\s*(?::\s*)?\(-\)\s*[,;\/&\s]*(?:dan\s+)?(?:riwayat\s+)?(?:operasi|op)\s*(?::\s*)?\(-\)$/iu', $expanded)) {
+                $outLines[] = 'Riwayat menjalani rawat inap (MRS) disangkal.';
+                $outLines[] = 'Riwayat tindakan operasi sebelumnya disangkal.';
+
+                continue;
+            }
+            if (preg_match('/^(?:riwayat\s+opname|opname|mrs)\s*:\s*\(-\)$/iu', $expanded)) {
+                $outLines[] = 'Riwayat menjalani rawat inap (MRS) disangkal.';
+
+                continue;
+            }
+            if (preg_match('/^(?:riwayat\s+operasi|operasi)\s*:\s*\(-\)$/iu', $expanded)) {
+                $outLines[] = 'Riwayat tindakan operasi sebelumnya disangkal.';
+
+                continue;
+            }
+            if (preg_match('/^(?:riwayat\s+alergi|alergi)\s*:\s*(?:\(-\)|disangkal|tidak\s+ada)$/iu', $expanded)) {
+                $outLines[] = 'Riwayat alergi makanan dan obat-obatan disangkal.';
+
+                continue;
+            }
+
+            $firstChar = mb_strtoupper(mb_substr($expanded, 0, 1));
+            $expanded = $firstChar.mb_substr($expanded, 1);
+            if (! preg_match('/[.!?):]$/', $expanded)) {
+                $expanded .= '.';
+            }
+            $outLines[] = $expanded;
+        }
+
+        return $outLines !== [] ? implode("\n", $outLines) : $raw;
     }
 
     public function testConnection(array $overrides = []): array
@@ -1349,7 +1633,23 @@ PROMPT;
         }
 
         foreach ($structured as $key => $value) {
-            if (in_array($key, $dxKeys, true)) {
+            if (in_array($key, $dxKeys, true) || $key === 'pediatric') {
+                continue;
+            }
+            if ($key === 'polished_histories' && is_array($value) && ! array_is_list($value)) {
+                $cleanHist = [];
+                foreach ($value as $hKey => $hVal) {
+                    $hFlat = $this->flattenAiText($hVal);
+                    if (! $isBlankMarker($hFlat)) {
+                        $cleanHist[(string) $hKey] = $hFlat;
+                    }
+                }
+                if ($cleanHist !== []) {
+                    $structured['polished_histories'] = $cleanHist;
+                } else {
+                    unset($structured['polished_histories']);
+                }
+
                 continue;
             }
             $flatValue = $this->flattenAiText($value);

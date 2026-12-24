@@ -162,17 +162,21 @@ class FileController extends Controller
     ): BinaryFileResponse {
         abort_unless(auth()->check(), 403);
 
-        $variant = $request->input('variant') === DefaultPptTemplateBuilder::VARIANT_STANDARD_12
-            ? DefaultPptTemplateBuilder::VARIANT_STANDARD_12
-            : DefaultPptTemplateBuilder::VARIANT_COMPLETE_15;
+        $variant = match ($request->input('variant')) {
+            DefaultPptTemplateBuilder::VARIANT_STANDARD_12 => DefaultPptTemplateBuilder::VARIANT_STANDARD_12,
+            DefaultPptTemplateBuilder::VARIANT_PEDIATRIC_24 => DefaultPptTemplateBuilder::VARIANT_PEDIATRIC_24,
+            default => DefaultPptTemplateBuilder::VARIANT_COMPLETE_15,
+        };
 
         $hospitalName = (string) $settings->get('hospital_name', config('ai_soap.hospital.name'));
         $tempPath = storage_path('app/private/temp_sample_template_'.$variant.'_'.auth()->id().'.pptx');
         $builder->build($tempPath, $hospitalName, null, $variant);
 
-        $downloadName = $variant === DefaultPptTemplateBuilder::VARIANT_STANDARD_12
-            ? 'template-morning-report-2-standar-12-slide.pptx'
-            : 'contoh-lengkap-morning-report-15-slide.pptx';
+        $downloadName = match ($variant) {
+            DefaultPptTemplateBuilder::VARIANT_STANDARD_12 => 'template-morning-report-2-standar-12-slide.pptx',
+            DefaultPptTemplateBuilder::VARIANT_PEDIATRIC_24 => 'morning-report-pediatri-24-slide.pptx',
+            default => 'contoh-lengkap-morning-report-15-slide.pptx',
+        };
 
         return response()->download($tempPath, $downloadName, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
